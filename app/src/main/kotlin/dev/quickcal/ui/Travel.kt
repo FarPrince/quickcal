@@ -162,12 +162,12 @@ fun TravelScreen(vm: AppViewModel, presetId: String, open: (Page) -> Unit, back:
 @Composable
 fun AddressInput(vm: AppViewModel, place: Place) {
     var text by remember(place.id) { mutableStateOf("") }
-    fun save(address: String, mapsName: String = "") = vm.update { d ->
-        d.copy(places = d.places.map { if (it.id == place.id) it.copy(address = address.trim(), mapsName = mapsName) else it })
+    fun save(address: String) = vm.update { d ->
+        d.copy(places = d.places.map { if (it.id == place.id) it.copy(address = address.trim()) else it })
     }
     AddressField(
-        vm, text, { text = it }, "Address of ${place.name}", onPick = { save(it.address, it.name) }, onDone = { if (text.isNotBlank()) save(text) },
+        vm, text, { text = it }, "Address of ${place.name}", onPick = ::save, onDone = { if (text.isNotBlank()) save(text) },
         trailing = if (text.isBlank()) null else ({ TextButton(onClick = { save(text) }, shapes = ButtonDefaults.shapes()) { Text("Save") } }),
     )
-    Suggestions(knownAddresses(vm.past).take(4)) { save(it, it) }
+    Suggestions(knownAddresses(vm.past).take(4)) { save(it) }
 }

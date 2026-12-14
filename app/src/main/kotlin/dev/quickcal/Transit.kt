@@ -5,7 +5,6 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** One part of a journey: a walk, or a ride on one line. */
@@ -33,32 +32,28 @@ data class Route(val steps: List<Step>, val leave: Instant, val arrive: Instant)
 
 private fun minutesUp(seconds: Long) = (seconds + 59) / 60
 
+private fun distance(m: Int) = if (m < 1000) "$m m" else String.format(Locale.US, "%.1f km", m / 1000.0)
+
 fun mapsLink(from: String, to: String): String {
     fun q(s: String) = URLEncoder.encode(s, "UTF-8")
     return "https://www.google.com/maps/dir/?api=1&origin=${q(from)}&destination=${q(to)}&travelmode=transit"
 }
 
-private val CLOCK = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
-
-/** "Take transit from A to B", the title Google Maps gives a trip it puts in the calendar. */
-fun routeTitle(route: Route, from: String, to: String) =
-    "${if (route.lines.isEmpty()) "Walk" else "Take transit"} from $from to $to"
-
-/**
- * The description in the same style: a line per ride, "90, Here to There, 4:11 PM - 4:21 PM", then the directions.
- * Maps links those through a field only its own events can set, so here the link ends the description; in [html] it is
- * named rather than spelled out.
- */
-fun routeDescription(route: Route, link: String, html: Boolean, zone: ZoneId = ZoneId.systemDefault()): String {
-    fun clock(t: Instant) = CLOCK.format(t.atZone(zone))
-    val rides = route.steps.filter { !it.walk }.map { s ->
-        val times = if (s.departs != null && s.arrives != null) ", ${clock(s.departs)} - ${clock(s.arrives)}" else ""
-        "${s.line}, ${s.from} to ${s.to}$times"
+/** The description Google Maps writes into a calendar event: each step on its own, then where you end up. */
+fun routeDescription(route: Route, destination: String, link: String): String {
+    val steps = route.steps.map { s ->
+        if (s.walk) "Walk ${minutesUp(s.seconds)} min" + (if (s.meters > 0) " (${distance(s.meters)})" else "")
+        else buildString {
+            append("Take ${s.line} ${s.headsign}".trim())
+            append(" from ${s.from}")
+            if (s.headwaySeconds > 0) append(", leaves every ${minutesUp(s.headwaySeconds)} min")
+            append(", get off at ${s.to}")
+            append(" (${minutesUp(s.seconds)} min")
+            if (s.stops > 0) append(", ${s.stops} ${if (s.stops == 1) "stop" else "stops"}")
+            append(")")
+        }
     }
-    fun escape(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
-    val directions = if (html) "<a href=\"${escape(link)}\">Google Maps directions</a>" else link
-    val lines = (if (html) rides.map(::escape) else rides) + listOfNotNull("".takeIf { rides.isNotEmpty() }, directions)
-    return lines.joinToString(if (html) "<br>" else "\n")
+    return (steps + "Arrive at $destination" + link).joinToString("\n\n\n")
 }
 
 private fun encode(s: String) = URLEncoder.encode(s.trim(), "UTF-8")

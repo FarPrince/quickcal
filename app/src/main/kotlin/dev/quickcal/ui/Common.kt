@@ -203,7 +203,7 @@ fun Explain(text: String, modifier: Modifier = Modifier) {
 /** A text box for an address, with Google Maps' suggestions dropping down under it as you type. */
 @Composable
 fun AddressField(
-    vm: AppViewModel, value: String, onChange: (String) -> Unit, label: String, onPick: (PlaceHit) -> Unit = {},
+    vm: AppViewModel, value: String, onChange: (String) -> Unit, label: String, onPick: (String) -> Unit = {},
     onDone: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null,
 ) {
     // Only what was typed is looked up, not an address that was already there or one tapped from a list.
@@ -227,7 +227,7 @@ fun AddressField(
                     typed = null
                     hits = emptyList()
                     onChange(h.address)
-                    onPick(h)
+                    onPick(h.address)
                 })
             }
         }

@@ -26,17 +26,18 @@ class TransitTest {
     }
 
     @Test fun writesItTheWayMapsDoes() {
-        val r = parseRoutes(answer(), at)[0]
-        assertEquals("Take transit from Centrale to Bocconi", routeTitle(r, "Centrale", "Bocconi"))
-        assertEquals("3, Centrale Fs to Porta Romana, 8:03 AM - 8:13 AM\n9, P.Ta Romana M3 to Via Bocconi, 8:19 AM - 8:24 AM\n\nLINK", routeDescription(r, "LINK", false, ZoneId.of("Europe/Rome")))
-        val html = routeDescription(r, "https://x/?a=1&b=2", true, ZoneId.of("Europe/Rome"))
-        assertTrue(html, html.endsWith("<br><br><a href=\"https://x/?a=1&amp;b=2\">Google Maps directions</a>"))
-    }
-
-    @Test fun aWalkIsNotCalledTransit() {
-        val walk = Route(listOf(Step(true, 600)), at, at.plusSeconds(600))
-        assertEquals("Walk from A to B", routeTitle(walk, "A", "B"))
-        assertEquals("LINK", routeDescription(walk, "LINK", false))
+        assertEquals(
+            listOf(
+                "Walk 3 min (345 m)",
+                "Take 3 San Donato from Centrale Fs, leaves every 5 min, get off at Porta Romana (11 min, 7 stops)",
+                "Walk 2 min",
+                "Take 9 P.Ta Genova M2 from P.Ta Romana M3, get off at Via Bocconi (6 min, 4 stops)",
+                "Walk 5 min (354 m)",
+                "Arrive at Bocconi",
+                "LINK",
+            ).joinToString("\n\n\n"),
+            routeDescription(parseRoutes(answer(), at)[0], "Bocconi", "LINK"),
+        )
     }
 
     @Test fun asksForNowOrALocalClockTime() {

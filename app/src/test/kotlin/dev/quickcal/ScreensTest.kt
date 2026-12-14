@@ -59,7 +59,7 @@ class FakeCalendar : ContentProvider() {
         val rows: List<Map<String, Any?>> = if (uri.path!!.contains("reminders")) old.indices.flatMap { i ->
             habit.map { mapOf(Reminders.EVENT_ID to i + 1L, Reminders.MINUTES to it, Reminders.METHOD to Reminders.METHOD_ALERT) }
         } else if (uri.path!!.contains("calendars")) listOf(
-            mapOf(Calendars._ID to 1L, Calendars.CALENDAR_DISPLAY_NAME to "me@gmail.com", Calendars.ACCOUNT_NAME to "me@gmail.com", Calendars.CALENDAR_COLOR to 0, Calendars.IS_PRIMARY to 1, Calendars.ACCOUNT_TYPE to "com.google"),
+            mapOf(Calendars._ID to 1L, Calendars.CALENDAR_DISPLAY_NAME to "me@gmail.com", Calendars.ACCOUNT_NAME to "me@gmail.com", Calendars.CALENDAR_COLOR to 0, Calendars.IS_PRIMARY to 1),
         ) else old.mapIndexed { i, (event, start) ->
             mapOf(
                 Events._ID to i + 1L, Events.TITLE to event.first, Events.DESCRIPTION to event.second,
@@ -149,7 +149,6 @@ class ScreensTest {
             d.copy(places = d.places.map { if (it.address.isBlank()) it.copy(address = "${it.name} street 1") else it })
         }
         vm.lookUp = { _, _, _ -> parseRoutes(answer(), Instant.now()) }
-        calendar.habit = listOf(60, 10)
         show()
         ui.onNodeWithText("Home → Bocconi").performScrollTo().performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("3 → 9", substring = true).fetchSemanticsNodes().isNotEmpty() }
@@ -158,14 +157,11 @@ class ScreensTest {
         ui.onNode(hasText("Add · leave", substring = true) and hasClickAction()).performClick()
         added()
         val e = calendar.events.values.single()
-        assertEquals("Take transit from Home to Università Bocconi", e.getAsString(Events.TITLE))
-        assertEquals("", e.getAsString(Events.EVENT_LOCATION))
-        assertEquals(Events.ACCESS_PRIVATE, e.getAsInteger(Events.ACCESS_LEVEL))
+        assertEquals("Travel to Bocconi", e.getAsString(Events.TITLE))
+        assertEquals("Centrale Fs", e.getAsString(Events.EVENT_LOCATION))
         val text = e.getAsString(Events.DESCRIPTION)
-        assert(text.startsWith("3, Centrale Fs to Porta Romana, ") && "<br>9, " in text && "Google Maps directions</a>" in text) { text }
-        // The calendar's usual pair, as on Maps' own events.
-        ui.waitUntil(5000) { shadowOf(Looper.getMainLooper()).idle(); calendar.reminders.size == 2 }
-        assertEquals(listOf(10, 60), calendar.reminders.map { it.getAsInteger(Reminders.MINUTES) })
+        assert(text.startsWith("Walk 3 min (345 m)\n\n\nTake 3 San Donato")) { text }
+        assertEquals(10, reminded())
         assertEquals("9", vm.preset("home-uni")!!.line)
     }
 
@@ -183,7 +179,7 @@ class ScreensTest {
         // The message just shown can lie over the button, so press it directly rather than by touch.
         ui.onNodeWithContentDescription("Add the next Home → Bocconi").performSemanticsAction(SemanticsActions.OnClick)
         added()
-        assertEquals("Take transit from Home to Università Bocconi", calendar.events.values.single().getAsString(Events.TITLE))
+        assertEquals("Travel to Bocconi", calendar.events.values.single().getAsString(Events.TITLE))
     }
 
     @Test fun remindersAndRoundingFollowSettings() {
@@ -302,7 +298,7 @@ class ScreensTest {
         show()
         ui.waitUntil(5000) { shadowOf(Looper.getMainLooper()).idle(); vm.usual.isNotEmpty() }
         ui.onNodeWithContentDescription("Settings").performClick()
-        ui.onAllNodesWithText("Calendar default (30 min before)").assertCountEquals(2)
+        ui.onNodeWithText("Calendar default (30 min before)").assertExists()
         ui.onNodeWithContentDescription("Back").performClick()
         ui.onNodeWithContentDescription("Add Dinner now").performClick()
         assertEquals(30, reminded())

@@ -203,11 +203,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun addRoute(p: Preset, route: Route, from: Place, to: Place, reminder: Int = data.reminderFor(p)) {
         val cal = calendarFor(p) ?: return say("No calendar to add to.")
         val text = EventText(
-            routeTitle(route, from.title, to.title),
-            routeDescription(route, mapsLink(from.address, to.address), cal.google),
-            "",
+            "Travel to ${to.name}",
+            routeDescription(route, to.name, mapsLink(from.address, to.address)),
+            route.boardAt,
         )
-        add(NewEvent(cal.id, text, route.leave.toEpochMilli(), route.arrive.toEpochMilli(), reminder.takeIf { it != NO_REMINDER }, private = true))
+        add(NewEvent(cal.id, text, route.leave.toEpochMilli(), route.arrive.toEpochMilli(), reminder.takeIf { it != NO_REMINDER }))
     }
 
     /** One tap on a travel preset: the next departure on the preferred line, or the next one at all. */
