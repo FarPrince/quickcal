@@ -3,8 +3,10 @@ package dev.quickcal
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 /** One part of a journey: a walk, or a ride on one line. */
@@ -29,6 +31,19 @@ data class Route(val steps: List<Step>, val leave: Instant, val arrive: Instant)
     val minutes get() = minutesUp(arrive.epochSecond - leave.epochSecond)
     fun takes(line: String) = line.isNotBlank() && lines.any { it.equals(line.trim(), ignoreCase = true) }
 }
+
+/**
+ * [this] as it can still be taken at [now], or null if it has left. A calendar works in minutes, so leaving this very
+ * minute still counts. A walk follows no timetable, so one timed in the past starts now instead.
+ */
+fun Route.at(now: Instant): Route? = when {
+    !leave.isBefore(now.truncatedTo(ChronoUnit.MINUTES)) -> this
+    steps.all { it.walk } -> copy(leave = now, arrive = now.plus(Duration.between(leave, arrive)))
+    else -> null
+}
+
+/** What can still be taken, soonest there first. */
+fun upcoming(routes: List<Route>, now: Instant): List<Route> = routes.mapNotNull { it.at(now) }.sortedBy { it.arrive }
 
 private fun minutesUp(seconds: Long) = (seconds + 59) / 60
 

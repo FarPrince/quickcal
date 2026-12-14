@@ -82,17 +82,15 @@ fun App(vm: AppViewModel = viewModel()) {
         Launch.pending.collect { id ->
             if (id == null) return@collect
             Launch.pending.value = null
-            val shortcut = vm.data.shortcuts.firstOrNull { it.id == id }
+            val shortcut = vm.shortcut(id)
             val preset = shortcut?.let { vm.preset(it.preset) }
             if (preset == null) {
                 vm.say("That shortcut is no longer in Quickcal.")
                 return@collect
             }
-            val travel = preset.kind == Kind.TRAVEL
             // A trip with an address missing can't be added blind; its page asks for it.
-            val unready = travel && listOf(preset.from, preset.to).any { vm.place(it)?.address.isNullOrBlank() }
-            if (shortcut.tap == Tap.ADD && !unready) vm.quickAdd(preset)
-            else stack = listOf(Page.Home, if (travel) Page.Travel(preset.id) else Page.Add(preset.id))
+            if (shortcut.tap == Tap.ADD && !vm.needsAddress(preset)) vm.quickAdd(preset)
+            else stack = listOf(Page.Home, if (preset.kind == Kind.TRAVEL) Page.Travel(preset.id) else Page.Add(preset.id))
         }
     }
 

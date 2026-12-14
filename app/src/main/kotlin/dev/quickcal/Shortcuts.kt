@@ -18,7 +18,7 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorPath
 import dev.m3e.toneOf
-import dev.quickcal.ui.ICONS
+import dev.quickcal.ui.iconFor
 import kotlinx.coroutines.flow.MutableStateFlow
 import android.graphics.Path as AndroidPath
 
@@ -46,11 +46,10 @@ class ShortcutActivity : Activity() {
     }
 }
 
-fun AppData.shortcutName(s: Shortcut): String = s.name.ifBlank { presets.firstOrNull { it.id == s.preset }?.name.orEmpty() }
+fun Shortcut.label(preset: Preset): String = name.ifBlank { preset.name }
 
-private fun info(context: Context, data: AppData, s: Shortcut, rank: Int): ShortcutInfo? {
-    val preset = data.presets.firstOrNull { it.id == s.preset } ?: return null
-    val name = data.shortcutName(s)
+private fun info(context: Context, s: Shortcut, preset: Preset, rank: Int): ShortcutInfo {
+    val name = s.label(preset)
     return ShortcutInfo.Builder(context, s.id)
         .setShortLabel(name)
         .setLongLabel(name)
@@ -63,23 +62,23 @@ private fun info(context: Context, data: AppData, s: Shortcut, rank: Int): Short
 /** Brings the launcher in line with the list: the first few in the menu, and any on the home screen up to date. */
 fun publishShortcuts(context: Context, data: AppData) {
     val manager = context.getSystemService(ShortcutManager::class.java) ?: return
-    val all = data.shortcuts.mapIndexedNotNull { i, s -> info(context, data, s, i) }
-    val ids = all.map { it.id }.toSet()
+    val live = data.liveShortcuts()
+    val ids = live.map { it.first.id }.toSet()
     val pinned = manager.pinnedShortcuts.map { it.id }.toSet()
-    // One that was deleted or lost its preset may be back, by Undo.
+    val shown = minOf(SHOWN_SHORTCUTS, manager.maxShortcutCountPerActivity)
+    // One that was deleted may be back, by Undo.
     manager.enableShortcuts(pinned.filter { it in ids })
-    manager.dynamicShortcuts = all.take(minOf(SHOWN_SHORTCUTS, manager.maxShortcutCountPerActivity))
-    manager.updateShortcuts(all.filter { it.id in pinned })
+    manager.dynamicShortcuts = live.take(shown).mapIndexed { i, (s, preset) -> info(context, s, preset, i) }
+    // Setting the menu updated the pinned ones that are in it; these are the others.
+    manager.updateShortcuts(live.drop(shown).filter { it.first.id in pinned }.map { (s, preset) -> info(context, s, preset, 0) })
     // Home screen icons can't be taken away, only greyed out.
-    (pinned - ids).takeIf { it.isNotEmpty() }?.let { manager.disableShortcuts(it.toList(), "No longer in Quickcal") }
+    manager.disableShortcuts((pinned - ids).toList(), "No longer in Quickcal")
 }
 
 /** Asks the launcher to put [s] on the home screen; false where it can't. */
-fun pinShortcut(context: Context, data: AppData, s: Shortcut): Boolean {
+fun pinShortcut(context: Context, s: Shortcut, preset: Preset): Boolean {
     val manager = context.getSystemService(ShortcutManager::class.java) ?: return false
-    if (!manager.isRequestPinShortcutSupported) return false
-    val info = info(context, data, s, 0) ?: return false
-    return manager.requestPinShortcut(info, null)
+    return manager.isRequestPinShortcutSupported && manager.requestPinShortcut(info(context, s, preset, 0), null)
 }
 
 /** The preset's badge as an adaptive icon: its symbol on its colour, inside the part no launcher mask cuts off. */
@@ -89,7 +88,7 @@ fun shortcutIcon(context: Context, preset: Preset): Bitmap {
     val canvas = Canvas(bitmap)
     val tone = toneOf(preset.color, false)
     canvas.drawColor(tone.container.toArgb())
-    val vector = ICONS[preset.icon] ?: ICONS.getValue("event")
+    val vector = iconFor(preset.icon)
     val glyph = size * 44 / 108f
     canvas.translate((size - glyph) / 2, (size - glyph) / 2)
     canvas.scale(glyph / vector.viewportWidth, glyph / vector.viewportHeight)

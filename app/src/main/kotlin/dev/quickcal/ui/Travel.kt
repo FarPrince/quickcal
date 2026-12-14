@@ -24,6 +24,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 
 /** The next ways to get somewhere; pick one and it goes into the calendar the way Google Maps writes it. */
 @Composable
@@ -67,11 +68,14 @@ fun TravelScreen(vm: AppViewModel, presetId: String, open: (Page) -> Unit, back:
             busy = false
             result.onFailure { problem = it.message ?: "Couldn't reach Google Maps." }
             result.onSuccess { found ->
-                val all = (routes.orEmpty() + found).distinctBy { Triple(it.leave, it.arrive, it.lines) }.sortedBy { it.arrive }
+                // Those listed earlier may have left since.
+                val now = vm.clock()
+                val all = upcoming(routes.orEmpty() + found, now).distinctBy { Triple(it.leave, it.arrive, it.lines) }
                 routes = all
-                if (chosen == null || (later && line.isNotBlank() && chosen?.takes(line) != true)) {
-                    chosen = all.firstOrNull { it.takes(line) } ?: chosen ?: all.firstOrNull()
-                }
+                // A walk moves with the clock, so the chosen one is moved the same way before looking for it.
+                val kept = chosen?.at(now)?.takeIf { it in all }
+                chosen = kept?.takeUnless { later && line.isNotBlank() && !it.takes(line) }
+                    ?: all.firstOrNull { it.takes(line) } ?: kept ?: all.firstOrNull()
             }
         }
     }
@@ -99,9 +103,16 @@ fun TravelScreen(vm: AppViewModel, presetId: String, open: (Page) -> Unit, back:
             BigButton(chosen?.let { "Add · leave ${it.leave.local().hm()}" } ?: "Add to calendar", icon = Icons.Rounded.Check, enabled = chosen != null, onClick = {
                 val route = chosen ?: return@BigButton
                 if (from == null || to == null) return@BigButton
+                if (!vm.addRoute(preset, route, from, to, reminder)) {
+                    // The page was open long enough for it to go.
+                    val left = upcoming(routes.orEmpty(), vm.clock())
+                    routes = left
+                    chosen = left.firstOrNull { it.takes(line) } ?: left.firstOrNull()
+                    if (left.isEmpty()) search(false)
+                    return@BigButton
+                }
                 // The line typed here is the one to look for next time.
                 vm.savePreset(preset.copy(line = line.trim()))
-                vm.addRoute(preset, route, from, to, reminder)
                 back()
             })
         },
@@ -121,6 +132,7 @@ fun TravelScreen(vm: AppViewModel, presetId: String, open: (Page) -> Unit, back:
             FilledTonalButton(onClick = { dayDialog = true }, modifier = Modifier.weight(1f), shapes = ButtonDefaults.shapes()) { Text(date.format(DateTimeFormatter.ofPattern("EEE d MMM"))) }
             FilledTonalButton(onClick = { timeDialog = true }, modifier = Modifier.weight(1f), shapes = ButtonDefaults.shapes()) { Text(time.format(DateTimeFormatter.ofPattern("HH:mm"))) }
         }
+        if (departure()?.isBefore(vm.clock().truncatedTo(ChronoUnit.MINUTES)) == true) Hint("That time has passed, so this looks from now.")
         Input(line, { new ->
             line = new
             routes?.firstOrNull { it.takes(new) }?.let { chosen = it }

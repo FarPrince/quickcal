@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import dev.m3e.*
 import dev.quickcal.*
@@ -53,26 +54,25 @@ fun SettingsScreen(vm: AppViewModel, open: (Page) -> Unit, back: () -> Unit) {
                 )
             }
         }
-        AssistChip({ open(Page.Place(null)) }, label = { Text("Add a place") }, leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)) })
+        IconChip("Add a place", Icons.Rounded.Add) { open(Page.Place(null)) }
 
         Label("Shortcuts")
-        // One whose preset is gone is left out, and comes back if the preset does.
-        val shortcuts = data.shortcuts.mapNotNull { s -> vm.preset(s.preset)?.let { s to it } }
+        val shortcuts = data.liveShortcuts()
         Column {
             shortcuts.forEachIndexed { i, (s, preset) ->
                 SegItem(
-                    i, shortcuts.size, data.shortcutName(s), "${s.tap.label} · ${preset.name}",
+                    i, shortcuts.size, s.label(preset), "${s.tap.label} · ${preset.name}",
                     leading = { PresetBadge(preset.icon, preset.color, 40.dp) },
                     trailing = {
                         if (i > 0) IconButton(onClick = { vm.moveShortcutUp(s.id) }, shapes = IconButtonDefaults.shapes()) {
-                            Icon(Icons.Rounded.KeyboardArrowUp, "Move ${data.shortcutName(s)} up")
+                            Icon(Icons.Rounded.KeyboardArrowUp, "Move ${s.label(preset)} up")
                         }
                     },
                     onClick = { open(Page.Shortcut(s.id)) },
                 )
             }
         }
-        AssistChip({ open(Page.Shortcut(null)) }, label = { Text("Add a shortcut") }, leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)) })
+        IconChip("Add a shortcut", Icons.Rounded.Add) { open(Page.Shortcut(null)) }
         Explain("Long-press Quickcal's icon to see the first $SHOWN_SHORTCUTS. Open one to put it on the home screen by itself.")
 
         Label("Text")
@@ -102,7 +102,7 @@ fun PlaceScreen(vm: AppViewModel, id: String?, back: () -> Unit) {
         BigButton("Save", {
             val saved = place.copy(name = name.trim(), address = address.trim())
             vm.update { d ->
-                d.copy(places = if (known) d.places.map { if (it.id == saved.id) saved else it } else d.places + saved)
+                d.copy(places = d.places.upsert(saved) { it.id })
             }
             back()
         }, enabled = name.isNotBlank() && !clash)
@@ -118,14 +118,11 @@ fun PlaceScreen(vm: AppViewModel, id: String?, back: () -> Unit) {
 @Composable
 fun ShortcutScreen(vm: AppViewModel, id: String?, back: () -> Unit) {
     val presets = vm.data.presets
-    val saved = remember(id) { vm.data.shortcuts.firstOrNull { it.id == id } }
-    val shortcut = remember(id) { saved ?: Shortcut(preset = presets.firstOrNull()?.id.orEmpty()) }
-    var preset by remember(id) { mutableStateOf(shortcut.preset) }
-    var tap by remember(id) { mutableStateOf(shortcut.tap) }
-    var name by remember(id) { mutableStateOf(shortcut.name) }
-    val chosen = vm.preset(preset)
+    val saved = remember(id) { vm.shortcut(id) }
+    var s by remember(id) { mutableStateOf(saved ?: Shortcut(preset = presets.firstOrNull()?.id.orEmpty())) }
+    val chosen = vm.preset(s.preset)
 
-    fun edited() = shortcut.copy(preset = preset, tap = tap, name = name.trim())
+    fun edited() = s.copy(name = s.name.trim())
     FormPage(if (saved != null) "Shortcut" else "New shortcut", back, bottom = {
         if (saved != null) BigButton("Remove", { vm.deleteShortcut(saved); back() }, tonal = true, destructive = true)
         BigButton("Save", { vm.saveShortcut(edited()); back() }, enabled = chosen != null)
@@ -135,17 +132,15 @@ fun ShortcutScreen(vm: AppViewModel, id: String?, back: () -> Unit) {
             val earlier = presets.take(i).count { it.name == p.name }
             p.id to if (earlier == 0) p.name else "${p.name} (${earlier + 1})"
         }.toMap()
-        Dropdown("Preset", names[preset].orEmpty(), names.values.toList(), { picked ->
-            preset = names.entries.first { it.value == picked }.key
+        Dropdown("Preset", names[s.preset].orEmpty(), names.values.toList(), { picked ->
+            s = s.copy(preset = names.entries.first { it.value == picked }.key)
         })
         Label("Tapping it")
-        Choice(Tap.entries.map { it.label }, tap.ordinal) { tap = Tap.entries[it] }
-        if (chosen?.kind == Kind.TRAVEL && tap == Tap.ADD) Explain("Adds the next departure, on the preset's preferred line if it has one.")
-        Input(name, { name = it }, "Name (${chosen?.name.orEmpty()})")
-        if (chosen != null) AssistChip(
-            { vm.saveShortcut(edited()); vm.pin(edited()); back() },
-            label = { Text("Add to home screen") },
-            leadingIcon = { Icon(Icons.Rounded.AddToHomeScreen, null, Modifier.size(18.dp)) },
-        )
+        Choice(Tap.entries.map { it.label }, s.tap.ordinal) { s = s.copy(tap = Tap.entries[it]) }
+        if (chosen?.kind == Kind.TRAVEL && s.tap == Tap.ADD) Explain("Adds the next departure, on the preset's preferred line if it has one.")
+        Input(s.name, { s = s.copy(name = it) }, "Name (${chosen?.name.orEmpty()})")
+        if (chosen != null) IconChip("Add to home screen", Icons.Rounded.AddToHomeScreen) {
+            vm.saveShortcut(edited()); vm.pin(edited()); back()
+        }
     }
 }

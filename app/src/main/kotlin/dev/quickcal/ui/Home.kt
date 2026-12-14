@@ -73,14 +73,12 @@ fun HomeScreen(vm: AppViewModel, open: (Page) -> Unit, askPermission: () -> Unit
             if (trips.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { PinnedHeader("Travel", null) }
             itemsIndexed(trips, key = { _, p -> p.id }, span = { _, _ -> GridItemSpan(maxLineSpan) }) { i, p ->
                 val shape = segShape(i, trips.size)
-                val from = vm.place(p.from)
-                val to = vm.place(p.to)
                 ListItem(
                     headlineContent = { Text(p.name) },
                     supportingContent = {
                         Text(
                             when {
-                                from?.address.isNullOrBlank() || to?.address.isNullOrBlank() -> "Needs an address"
+                                vm.needsAddress(p) -> "Needs an address"
                                 p.line.isNotBlank() -> "Next ${p.line}"
                                 else -> "Next departure"
                             },
@@ -92,7 +90,7 @@ fun HomeScreen(vm: AppViewModel, open: (Page) -> Unit, askPermission: () -> Unit
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                                 // Without an address there is nothing to look up; the page says what's missing.
-                                if (from?.address.isNullOrBlank() || to?.address.isNullOrBlank()) open(Page.Travel(p.id))
+                                if (vm.needsAddress(p)) open(Page.Travel(p.id))
                                 else vm.addNextRoute(p)
                             },
                             shapes = IconButtonDefaults.shapes(),

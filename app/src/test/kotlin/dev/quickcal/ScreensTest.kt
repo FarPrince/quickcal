@@ -36,6 +36,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.time.Duration
 import java.time.Instant
 
 /** The phone's calendar, as much of it as the app uses. */
@@ -105,8 +106,12 @@ class ScreensTest {
 
     private fun shot(name: String) {
         ui.waitForIdle()
+        save(name, ui.onRoot().captureToImage().asAndroidBitmap())
+    }
+
+    private fun save(name: String, bitmap: Bitmap) {
         val dir = File("build/screens").apply { mkdirs() }
-        File(dir, "$name.png").outputStream().use { ui.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }
+        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     private fun added(n: Int = 1) {
@@ -147,10 +152,8 @@ class ScreensTest {
     }
 
     @Test fun pickALineAndItIsWrittenLikeMaps() {
-        vm.update { d ->
-            d.copy(places = d.places.map { if (it.address.isBlank()) it.copy(address = "${it.name} street 1") else it })
-        }
-        vm.lookUp = { _, _, _ -> parseRoutes(answer(), Instant.now()) }
+        fillAddresses()
+        vm.lookUp = { _, _, _ -> leavingIn(10) }
         show()
         ui.onNodeWithText("Home → Bocconi").performScrollTo().performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("3 → 9", substring = true).fetchSemanticsNodes().isNotEmpty() }
@@ -167,11 +170,75 @@ class ScreensTest {
         assertEquals("9", vm.preset("home-uni")!!.line)
     }
 
+    private fun fillAddresses() = vm.update { d ->
+        d.copy(places = d.places.map { if (it.address.isBlank()) it.copy(address = "${it.name} street 1") else it })
+    }
+
+    /** The recorded answer, moved so that its first departure is [minutes] from now; negative is in the past. */
+    private fun leavingIn(minutes: Long): List<Route> {
+        val found = parseRoutes(answer(), Instant.now())
+        val by = Duration.between(found.minOf { it.leave }, Instant.now().plusSeconds(minutes * 60))
+        return found.map { it.copy(leave = it.leave.plus(by), arrive = it.arrive.plus(by)) }
+    }
+
+    @Test fun travelNeverAddsOneThatHasLeft() {
+        fillAddresses()
+        val gone = leavingIn(-30).first()
+        val ahead = leavingIn(20).first()
+        vm.lookUp = { _, _, _ -> listOf(gone, ahead) }
+        show()
+        ui.onNodeWithContentDescription("Add the next Home → Bocconi").performScrollTo().performClick()
+        added()
+        assertEquals(ahead.leave.toEpochMilli(), calendar.events.values.single().getAsLong(Events.DTSTART))
+
+        vm.lookUp = { _, _, _ -> listOf(gone) }
+        ui.onNodeWithContentDescription("Add the next Home → Bocconi").performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("has already left")
+        assertEquals(1, calendar.events.size)
+    }
+
+    private fun Route.shifted(minutes: Long) = copy(leave = leave.plusSeconds(minutes * 60), arrive = arrive.plusSeconds(minutes * 60))
+    private fun row(r: Route) = "${r.leave.local().hm()} – ${r.arrive.local().hm()}"
+    private fun listed(r: Route) = ui.onAllNodesWithText(row(r), substring = true).fetchSemanticsNodes().isNotEmpty()
+
+    /** Opens the trip's page on [found], then lets twenty minutes go by. */
+    private fun openTripAndWait(vararg found: Route) {
+        fillAddresses()
+        vm.lookUp = { _, _, _ -> found.toList() }
+        show()
+        ui.onNodeWithText("Home → Bocconi").performScrollTo().performClick()
+        ui.waitUntil(5000) { listed(found.first()) }
+        vm.clock = { Instant.now().plusSeconds(20 * 60) }
+    }
+
+    @Test fun travelPageRefusesOneThatHasLeft() {
+        val soon = leavingIn(10).first()
+        val next = soon.shifted(30)
+        openTripAndWait(soon, next)
+        val add = ui.onNode(hasText("Add · leave", substring = true) and hasClickAction())
+        add.performClick()
+        waitFor("That one has left")
+        assertEquals(0, calendar.events.size)
+        assert(!listed(soon) && listed(next))
+        add.performSemanticsAction(SemanticsActions.OnClick)
+        added()
+        assertEquals(next.leave.toEpochMilli(), calendar.events.values.single().getAsLong(Events.DTSTART))
+    }
+
+    @Test fun laterDeparturesDropsThoseThatHaveLeft() {
+        val soon = leavingIn(10).first()
+        val next = soon.shifted(30)
+        val last = soon.shifted(60)
+        openTripAndWait(soon, next)
+        vm.lookUp = { _, _, _ -> listOf(last) }
+        ui.onNodeWithText("Later departures").performScrollTo().performClick()
+        ui.waitUntil(5000) { listed(last) }
+        assert(!listed(soon) && listed(next))
+    }
+
     @Test fun oneTapTravelNeverSwapsInAnotherLine() {
-        vm.update { d ->
-            d.copy(places = d.places.map { if (it.address.isBlank()) it.copy(address = "${it.name} street 1") else it })
-        }
-        vm.lookUp = { _, _, _ -> parseRoutes(answer(), Instant.now()) }
+        fillAddresses()
+        vm.lookUp = { _, _, _ -> leavingIn(10) }
         vm.savePreset(vm.preset("home-uni")!!.copy(line = "91"))
         show()
         ui.onNodeWithContentDescription("Add the next Home → Bocconi").performScrollTo().performClick()
@@ -346,10 +413,12 @@ class ScreensTest {
         assertEquals(listOf("Lunch", "Supper"), published())
 
         // A deleted preset takes its shortcut off the launcher, and Undo puts it back.
-        val dinner = vm.preset("dinner")!!
-        vm.deletePreset(dinner)
+        vm.deletePreset(vm.preset("dinner")!!)
         assertEquals(listOf("Lunch"), published())
-        vm.savePreset(dinner)
+        assertEquals(1, vm.data.shortcuts.size)
+        waitFor("Undo")
+        ui.onNodeWithText("Undo").performSemanticsAction(SemanticsActions.OnClick)
+        ui.waitForIdle()
         assertEquals(listOf("Lunch", "Supper"), published())
     }
 
@@ -370,8 +439,7 @@ class ScreensTest {
     }
 
     @Test fun iconsAreThePresetsBadge() {
-        val dir = File("build/screens").apply { mkdirs() }
-        File(dir, "shortcut-icon.png").outputStream().use { shortcutIcon(app, vm.preset("dinner")!!).compress(Bitmap.CompressFormat.PNG, 100, it) }
+        save("shortcut-icon", shortcutIcon(app, vm.preset("dinner")!!))
         // Every icon a preset can have draws something.
         ICONS.keys.forEach { name ->
             val bitmap = shortcutIcon(app, vm.preset("dinner")!!.copy(icon = name))

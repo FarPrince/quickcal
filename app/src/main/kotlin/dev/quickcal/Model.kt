@@ -99,6 +99,23 @@ data class AppData(
 
 fun newId(): String = UUID.randomUUID().toString().take(8)
 
+fun AppData.preset(id: String) = presets.firstOrNull { it.id == id }
+
+/** The shortcuts that still have their preset, each with it. */
+fun AppData.liveShortcuts() = shortcuts.mapNotNull { s -> preset(s.preset)?.let { s to it } }
+
+/** A preset's shortcuts go with it. */
+fun AppData.withoutPresets(ids: Set<String>) =
+    copy(presets = presets.filterNot { it.id in ids }, shortcuts = shortcuts.filterNot { it.preset in ids })
+
+/** This list with those of [before] that were [removed] back where they were. */
+fun <T> List<T>.putBack(before: List<T>, removed: (T) -> Boolean): List<T> =
+    toMutableList().apply { before.forEachIndexed { i, x -> if (removed(x)) add(i.coerceAtMost(size), x) } }
+
+/** [item] in place of the one with its id, or else at the end. */
+fun <T> List<T>.upsert(item: T, id: (T) -> String): List<T> =
+    if (any { id(it) == id(item) }) map { if (id(it) == id(item)) item else it } else this + item
+
 /** The reminder a preset's events get, in minutes before, or [NO_REMINDER]. */
 fun AppData.reminderFor(p: Preset): Int = p.reminder ?: if (p.kind == Kind.TRAVEL) travelReminder else eventReminder
 
@@ -204,5 +221,5 @@ fun appDataFromJson(text: String): AppData {
         }.orEmpty(),
         added = o.optJSONArray("added")?.let { a -> (0 until a.length()).map { a.getLong(it) } }.orEmpty(),
         remembered = remembered?.keys()?.asSequence()?.associateWith { remembered.getJSONArray(it).strings() } ?: emptyMap(),
-    )
+    ).let { d -> d.copy(shortcuts = d.liveShortcuts().map { it.first }) }
 }

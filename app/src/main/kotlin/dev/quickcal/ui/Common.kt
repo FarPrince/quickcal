@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
@@ -66,13 +67,15 @@ val ICONS: Map<String, ImageVector> = linkedMapOf(
     "transit" to Icons.Rounded.DirectionsTransit,
 )
 
+fun iconFor(name: String): ImageVector = ICONS[name] ?: Icons.Rounded.Event
+
 /** The preset's icon in its colour, on a soft cookie (an event) or a circle (a journey). */
 @Composable
 fun PresetBadge(icon: String, color: Int, size: Dp = 48.dp, modifier: Modifier = Modifier) {
     val tone = toneOf(color, isSystemInDarkTheme())
     val shape = if (icon == "transit") CircleShape else MaterialShapes.Cookie9Sided.toShape()
     Box(modifier.size(size).clip(shape).background(tone.container), contentAlignment = Alignment.Center) {
-        Icon(ICONS[icon] ?: Icons.Rounded.Event, null, Modifier.size(size * 0.5f), tint = tone.content)
+        Icon(iconFor(icon), null, Modifier.size(size * 0.5f), tint = tone.content)
     }
 }
 
@@ -325,14 +328,18 @@ fun Field.sample(choices: List<String> = options): String = when (type) {
     FieldType.TEXT -> write(listOf(value.ifBlank { "your text" }))
 }
 
+@Composable
+fun IconChip(label: String, icon: ImageVector, shape: Shape = AssistChipDefaults.shape, onClick: () -> Unit) =
+    AssistChip(onClick, label = { Text(label) }, leadingIcon = { Icon(icon, null, Modifier.size(18.dp)) }, shape = shape)
+
 /** "Add field", with the two common kinds ready made; dropdowns and text are under "Custom field". */
 @Composable
 fun AddFieldChips(onAdd: (Field) -> Unit) {
     var custom by remember { mutableStateOf(false) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        AssistChip({ onAdd(Field.with()) }, label = { Text("w/ people") }, leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)) }, shape = CircleShape)
-        AssistChip({ onAdd(Field.list()) }, label = { Text("List (a / b / c)") }, leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)) }, shape = CircleShape)
-        AssistChip({ custom = true }, label = { Text("Custom field") }, leadingIcon = { Icon(Icons.Rounded.Tune, null, Modifier.size(18.dp)) }, shape = CircleShape)
+        IconChip("w/ people", Icons.Rounded.Add, CircleShape) { onAdd(Field.with()) }
+        IconChip("List (a / b / c)", Icons.Rounded.Add, CircleShape) { onAdd(Field.list()) }
+        IconChip("Custom field", Icons.Rounded.Tune, CircleShape) { custom = true }
     }
     if (custom) FieldDialog(Field(label = ""), onAdd, { custom = false })
 }

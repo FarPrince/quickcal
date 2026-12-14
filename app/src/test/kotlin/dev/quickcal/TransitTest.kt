@@ -14,6 +14,17 @@ class TransitTest {
     private val at = Instant.ofEpochSecond(1797231600)
     private fun epoch(s: Long) = Instant.ofEpochSecond(s)
 
+    @Test fun dropsWhatHasLeftButKeepsThisMinute() {
+        val now = at.plusSeconds(30)
+        val start = at.epochSecond
+        fun ride(leave: Long) = Route(listOf(Step(false, 600, line = "3")), epoch(leave), epoch(leave + 600))
+        val walk = Route(listOf(Step(true, 300)), epoch(start - 600), epoch(start - 300))
+        assertEquals(
+            listOf(Route(walk.steps, now, now.plusSeconds(300)), ride(start), ride(start + 300)),
+            upcoming(listOf(ride(start - 1), ride(start), ride(start + 300), walk), now),
+        )
+    }
+
     @Test fun readsTimesLinesAndStops() {
         val routes = parseRoutes(answer(), at)
         assertEquals(listOf(listOf("3", "9"), listOf("3")), routes.map { it.lines })

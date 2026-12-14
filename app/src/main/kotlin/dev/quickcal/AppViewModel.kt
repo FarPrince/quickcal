@@ -53,8 +53,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Reads the calendar again: on opening, coming back, and after permission is given. */
     fun refresh() {
         checkAllowed()
-        if (allowed) viewModelScope.launch { load() }
+        if (!allowed) return
+        val mine = data.added.toSet()
+        viewModelScope.launch {
+            val c = readCalendars()
+            val p = withContext(Dispatchers.IO) { runCatching { repo.past() }.getOrDefault(emptyList()) }
+            calendars = c
+            past = p
+            usual = withContext(Dispatchers.IO) {
+                c.mapNotNull { cal -> runCatching { repo.usualAlerts(cal.id, mine) }.getOrNull()?.let { cal.id to it } }.toMap()
+            }
+        }
     }
+
+    private suspend fun readCalendars() = withContext(Dispatchers.IO) { runCatching { repo.calendars() }.getOrDefault(emptyList()) }
 
     private fun checkAllowed() {
         val app = getApplication<Application>()
@@ -62,24 +74,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             app.checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
     }
 
-    private suspend fun load() {
-        val mine = data.added.toSet()
-        val (c, p) = withContext(Dispatchers.IO) {
-            runCatching { repo.calendars() to repo.past() }.getOrDefault(emptyList<Cal>() to emptyList())
-        }
-        calendars = c
-        past = p
-        usual = withContext(Dispatchers.IO) {
-            c.mapNotNull { cal -> runCatching { repo.usualAlerts(cal.id, mine) }.getOrNull()?.let { cal.id to it } }.toMap()
-        }
-    }
-
     /** The one-tap add from a shortcut, which may be what started the app, before any calendar was read. */
     fun quickAdd(p: Preset) {
         checkAllowed()
         if (!allowed) return say("Allow calendar access, then use the shortcut again.")
         viewModelScope.launch {
-            if (calendars.isEmpty()) load()
+            // Adding needs only the calendars; the rest of what refresh() reads can come later.
+            if (calendars.isEmpty()) calendars = readCalendars()
             if (p.kind == Kind.TRAVEL) addNextRoute(p) else addNow(p)
         }
     }
@@ -100,16 +101,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (data.shortcuts != before.shortcuts || data.presets != before.presets) publish()
     }
 
-    fun preset(id: String) = data.presets.firstOrNull { it.id == id }
+    fun preset(id: String) = data.preset(id)
     fun place(id: String) = data.places.firstOrNull { it.id == id }
+    fun shortcut(id: String?) = data.shortcuts.firstOrNull { it.id == id }
 
-    fun savePreset(p: Preset) = update { d ->
-        d.copy(presets = if (d.presets.any { it.id == p.id }) d.presets.map { if (it.id == p.id) p else it } else d.presets + p)
-    }
+    /** A trip from or to a place with no address yet can't be looked up. */
+    fun needsAddress(p: Preset) = p.kind == Kind.TRAVEL && listOf(p.from, p.to).any { place(it)?.address.isNullOrBlank() }
 
-    fun saveShortcut(s: Shortcut) = update { d ->
-        d.copy(shortcuts = if (d.shortcuts.any { it.id == s.id }) d.shortcuts.map { if (it.id == s.id) s else it } else d.shortcuts + s)
-    }
+    fun savePreset(p: Preset) = update { d -> d.copy(presets = d.presets.upsert(p) { it.id }) }
+
+    fun saveShortcut(s: Shortcut) = update { d -> d.copy(shortcuts = d.shortcuts.upsert(s) { it.id }) }
 
     fun moveShortcutUp(id: String) = update { d ->
         val at = d.shortcuts.indexOfFirst { it.id == id }
@@ -119,28 +120,41 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteShortcut(s: Shortcut) {
         val before = data.shortcuts
         update { it.copy(shortcuts = it.shortcuts.filterNot { x -> x.id == s.id }) }
-        say("Shortcut removed", "Undo") { update { it.copy(shortcuts = before) } }
+        say("Shortcut removed", "Undo") { update { it.copy(shortcuts = it.shortcuts.putBack(before) { x -> x.id == s.id }) } }
     }
 
     fun pin(s: Shortcut) {
-        if (!pinShortcut(getApplication(), data, s)) say("This home screen can't take shortcuts from apps.")
+        val preset = preset(s.preset) ?: return
+        if (!pinShortcut(getApplication(), s, preset)) say("This home screen can't take shortcuts from apps.")
     }
 
     fun deletePreset(p: Preset) {
         val at = data.presets.indexOfFirst { it.id == p.id }
         if (at < 0) return
-        update { it.copy(presets = it.presets.filterNot { x -> x.id == p.id }) }
-        say("${p.name} deleted", "Undo") { update { it.copy(presets = it.presets.toMutableList().apply { add(at.coerceAtMost(size), p) }) } }
+        val shortcuts = data.shortcuts
+        update { it.withoutPresets(setOf(p.id)) }
+        say("${p.name} deleted", "Undo") {
+            update {
+                it.copy(
+                    presets = it.presets.toMutableList().apply { add(at.coerceAtMost(size), p) },
+                    shortcuts = it.shortcuts.putBack(shortcuts) { s -> s.preset == p.id },
+                )
+            }
+        }
     }
 
-    /** Removes a place and the trips that go from or to it, with one Undo for all of it. */
+    /** Removes a place, the trips that go from or to it and their shortcuts, with one Undo for all of it. */
     fun deletePlace(place: Place) {
-        val places = data.places
-        val presets = data.presets
+        val before = data
         val trips = tripsUsing(place)
-        update { d -> d.copy(places = d.places.filterNot { it.id == place.id }, presets = d.presets - trips.toSet()) }
+        val gone = trips.map { it.id }.toSet()
+        update { d -> d.withoutPresets(gone).copy(places = d.places.filterNot { it.id == place.id }) }
         val also = when (trips.size) { 0 -> ""; 1 -> " with 1 trip"; else -> " with ${trips.size} trips" }
-        say("${place.name} removed$also", "Undo") { update { it.copy(places = places, presets = presets) } }
+        say("${place.name} removed$also", "Undo") {
+            update {
+                it.copy(places = before.places, presets = before.presets, shortcuts = it.shortcuts.putBack(before.shortcuts) { s -> s.preset in gone })
+            }
+        }
     }
 
     fun tripsUsing(place: Place) = data.presets.filter { it.kind == Kind.TRAVEL && (it.from == place.id || it.to == place.id) }
@@ -237,28 +251,52 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.Default) { parseRoutes(page, departure ?: Instant.now()) }
     }
 
+    /** The time, for telling what has left; tests move it on. */
+    var clock: () -> Instant = Instant::now
+
+    /** The ways there that can still be taken. One that has already left is never offered or added. */
     suspend fun routes(from: String, to: String, departure: Instant?): Result<List<Route>> = try {
-        Result.success(lookUp(from, to, departure))
+        // A departure time that has passed means now.
+        val found = lookUp(from, to, departure?.takeIf { it.isAfter(clock()) })
+        val open = upcoming(found, clock())
+        // Not the same as finding no way at all: looking again is likely to help.
+        if (open.isEmpty() && found.isNotEmpty()) error("Every departure Google Maps listed has already left. Try again.")
+        Result.success(open)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         Result.failure(e)
     }
 
-    fun addRoute(p: Preset, route: Route, from: Place, to: Place, reminder: Int = data.reminderFor(p)) {
-        val cal = calendarFor(p) ?: return say("No calendar to add to.")
+    /** Puts the trip in the calendar. False, with nothing written, if it has left by now. */
+    fun addRoute(p: Preset, route: Route, from: Place, to: Place, reminder: Int = data.reminderFor(p)): Boolean {
+        val current = route.at(clock())
+        if (current == null) {
+            say("That one has left. Check the new time.")
+            return false
+        }
+        val cal = calendarFor(p)
+        if (cal == null) {
+            say("No calendar to add to.")
+            return true
+        }
         val text = EventText(
             "Travel to ${to.name}",
-            routeDescription(route, to.name, mapsLink(from.address, to.address)),
-            route.boardAt,
+            routeDescription(current, to.name, mapsLink(from.address, to.address)),
+            current.boardAt,
         )
-        add(NewEvent(cal.id, text, route.leave.toEpochMilli(), route.arrive.toEpochMilli(), reminder.takeIf { it != NO_REMINDER }))
+        add(NewEvent(cal.id, text, current.leave.toEpochMilli(), current.arrive.toEpochMilli(), reminder.takeIf { it != NO_REMINDER }))
+        return true
     }
+
+    /** Trips being looked up by one tap, so that a second tap doesn't add them again. */
+    private val looking = mutableSetOf<String>()
 
     /** One tap on a travel preset: the next departure on the preferred line, or the next one at all. */
     fun addNextRoute(p: Preset) {
         val from = place(p.from) ?: return
         val to = place(p.to) ?: return
+        if (!looking.add(p.id)) return
         viewModelScope.launch {
             say("Looking for the next way to ${to.name}…")
             routes(from.address, to.address, null)
@@ -272,6 +310,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         else -> say("Google Maps found no way there.")
                     }
                 }
-        }
+        }.invokeOnCompletion { looking.remove(p.id) }
     }
 }
