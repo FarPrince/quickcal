@@ -13,12 +13,14 @@ android {
         versionCode = 1
         versionName = "1.0"
     }
+    // The debug key is kept in this private repo, so any computer can build an update to the installed app.
+    signingConfigs.getByName("debug") { storeFile = rootProject.file("debug.keystore") }
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            // Signed with this computer's debug key, as Budget is, so it installs over the debug build.
+            // Signed with the debug key, as Budget is, so it installs over the debug build.
             signingConfig = signingConfigs.getByName("debug")
         }
     }
