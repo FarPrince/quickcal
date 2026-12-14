@@ -5,6 +5,8 @@ One-tap preset events for the phone's calendar, in Material 3 Expressive. Packag
 Public transport trips are read from the Google Maps website in a hidden browser view, with no API key.
 That is unofficial: if Google changes the page, `Transit.kt` needs updating.
 
+Launcher shortcuts are chosen in Settings (`Shortcuts.kt`): long-press the app's icon, or put one on the home screen.
+
 Address and location boxes show Google Maps' suggestions, also without a key; what you type in them is sent to
 Google (`PlaceSearch.kt`).
 

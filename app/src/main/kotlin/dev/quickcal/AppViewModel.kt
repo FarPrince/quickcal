@@ -52,26 +52,52 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Reads the calendar again: on opening, coming back, and after permission is given. */
     fun refresh() {
+        checkAllowed()
+        if (allowed) viewModelScope.launch { load() }
+    }
+
+    private fun checkAllowed() {
         val app = getApplication<Application>()
         allowed = app.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
             app.checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
-        if (!allowed) return
+    }
+
+    private suspend fun load() {
         val mine = data.added.toSet()
-        viewModelScope.launch {
-            val (c, p) = withContext(Dispatchers.IO) {
-                runCatching { repo.calendars() to repo.past() }.getOrDefault(emptyList<Cal>() to emptyList())
-            }
-            calendars = c
-            past = p
-            usual = withContext(Dispatchers.IO) {
-                c.mapNotNull { cal -> runCatching { repo.usualAlerts(cal.id, mine) }.getOrNull()?.let { cal.id to it } }.toMap()
-            }
+        val (c, p) = withContext(Dispatchers.IO) {
+            runCatching { repo.calendars() to repo.past() }.getOrDefault(emptyList<Cal>() to emptyList())
+        }
+        calendars = c
+        past = p
+        usual = withContext(Dispatchers.IO) {
+            c.mapNotNull { cal -> runCatching { repo.usualAlerts(cal.id, mine) }.getOrNull()?.let { cal.id to it } }.toMap()
         }
     }
 
+    /** The one-tap add from a shortcut, which may be what started the app, before any calendar was read. */
+    fun quickAdd(p: Preset) {
+        checkAllowed()
+        if (!allowed) return say("Allow calendar access, then use the shortcut again.")
+        viewModelScope.launch {
+            if (calendars.isEmpty()) load()
+            if (p.kind == Kind.TRAVEL) addNextRoute(p) else addNow(p)
+        }
+    }
+
+    init {
+        publish()
+    }
+
+    private fun publish() {
+        // A launcher that refuses must not stop the app from saving.
+        runCatching { publishShortcuts(getApplication(), data) }
+    }
+
     fun update(change: (AppData) -> AppData) {
+        val before = data
         data = change(data)
         prefs.edit().putString("data", data.toJson()).apply()
+        if (data.shortcuts != before.shortcuts || data.presets != before.presets) publish()
     }
 
     fun preset(id: String) = data.presets.firstOrNull { it.id == id }
@@ -79,6 +105,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun savePreset(p: Preset) = update { d ->
         d.copy(presets = if (d.presets.any { it.id == p.id }) d.presets.map { if (it.id == p.id) p else it } else d.presets + p)
+    }
+
+    fun saveShortcut(s: Shortcut) = update { d ->
+        d.copy(shortcuts = if (d.shortcuts.any { it.id == s.id }) d.shortcuts.map { if (it.id == s.id) s else it } else d.shortcuts + s)
+    }
+
+    fun moveShortcutUp(id: String) = update { d ->
+        val at = d.shortcuts.indexOfFirst { it.id == id }
+        if (at < 1) d else d.copy(shortcuts = d.shortcuts.toMutableList().apply { add(at - 1, removeAt(at)) })
+    }
+
+    fun deleteShortcut(s: Shortcut) {
+        val before = data.shortcuts
+        update { it.copy(shortcuts = it.shortcuts.filterNot { x -> x.id == s.id }) }
+        say("Shortcut removed", "Undo") { update { it.copy(shortcuts = before) } }
+    }
+
+    fun pin(s: Shortcut) {
+        if (!pinShortcut(getApplication(), data, s)) say("This home screen can't take shortcuts from apps.")
     }
 
     fun deletePreset(p: Preset) {

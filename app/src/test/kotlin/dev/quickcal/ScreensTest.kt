@@ -5,6 +5,8 @@ import android.app.Application
 import android.content.ContentProvider
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.pm.ShortcutManager
+import dev.quickcal.ui.ICONS
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.graphics.Bitmap
@@ -315,6 +317,68 @@ class ScreensTest {
         ui.onNodeWithText("Google Maps is read", substring = true).assertDoesNotExist()
         ui.onNodeWithText("A preset can have its own", substring = true).assertDoesNotExist()
         assertEquals(true, vm.data.hideExplanations)
+    }
+
+    private val launcher get() = app.getSystemService(ShortcutManager::class.java)
+    private fun published() = launcher.dynamicShortcuts.sortedBy { it.rank }.map { it.shortLabel.toString() }
+
+    @Test fun shortcutsAreChosenInSettings() {
+        show()
+        ui.onNodeWithContentDescription("Settings").performClick()
+        ui.onNodeWithText("Add a shortcut").performScrollTo().performClick()
+        ui.onNodeWithText("Breakfast").performClick()
+        ui.onNodeWithText("Dinner").performClick()
+        ui.onNode(hasText("Name (", substring = true) and hasSetTextAction()).performTextInput("Supper")
+        shot("shortcut")
+        ui.onNodeWithText("Save").performClick()
+        ui.waitForIdle()
+        assertEquals(listOf("Supper"), published())
+        val s = vm.data.shortcuts.single()
+        assertEquals("dinner", s.preset)
+        assertEquals(s.id, launcher.dynamicShortcuts.single().intent!!.getStringExtra("shortcut"))
+
+        vm.saveShortcut(Shortcut(preset = "lunch", tap = Tap.OPEN))
+        ui.waitForIdle()
+        ui.onNodeWithContentDescription("Move Lunch up").performScrollTo()
+        shot("shortcuts")
+        ui.onNodeWithContentDescription("Move Lunch up").performClick()
+        ui.waitForIdle()
+        assertEquals(listOf("Lunch", "Supper"), published())
+
+        // A deleted preset takes its shortcut off the launcher, and Undo puts it back.
+        val dinner = vm.preset("dinner")!!
+        vm.deletePreset(dinner)
+        assertEquals(listOf("Lunch"), published())
+        vm.savePreset(dinner)
+        assertEquals(listOf("Lunch", "Supper"), published())
+    }
+
+    @Test fun aTappedShortcutAddsOrOpens() {
+        vm.saveShortcut(Shortcut("add", "dinner"))
+        vm.saveShortcut(Shortcut("open", "lunch", Tap.OPEN))
+        // The intent the launcher fires, as it would arrive with the app closed.
+        val tapped = launcher.dynamicShortcuts.first { it.id == "add" }.intent!!
+        Robolectric.buildActivity(ShortcutActivity::class.java, tapped).create()
+        assertEquals(MainActivity::class.java.name, shadowOf(app).nextStartedActivity.component!!.className)
+        show()
+        added()
+        assertEquals("Dinner", calendar.events.values.single().getAsString(Events.TITLE))
+        Launch.pending.value = "open"
+        ui.waitForIdle()
+        ui.onNodeWithText("Add · ", substring = true).assertExists()
+        assertEquals(1, calendar.events.size)
+    }
+
+    @Test fun iconsAreThePresetsBadge() {
+        val dir = File("build/screens").apply { mkdirs() }
+        File(dir, "shortcut-icon.png").outputStream().use { shortcutIcon(app, vm.preset("dinner")!!).compress(Bitmap.CompressFormat.PNG, 100, it) }
+        // Every icon a preset can have draws something.
+        ICONS.keys.forEach { name ->
+            val bitmap = shortcutIcon(app, vm.preset("dinner")!!.copy(icon = name))
+            val corner = bitmap.getPixel(0, 0)
+            val pixels = IntArray(bitmap.width * bitmap.height).also { bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height) }
+            assert(pixels.any { it != corner }) { name }
+        }
     }
 
     @Test fun otherPages() {

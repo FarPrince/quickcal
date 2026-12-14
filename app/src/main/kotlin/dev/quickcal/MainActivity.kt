@@ -36,6 +36,7 @@ import dev.quickcal.ui.HomeScreen
 import dev.quickcal.ui.LocalExplain
 import dev.quickcal.ui.PlaceScreen
 import dev.quickcal.ui.SettingsScreen
+import dev.quickcal.ui.ShortcutScreen
 import dev.quickcal.ui.TravelScreen
 import kotlinx.coroutines.launch
 
@@ -48,6 +49,8 @@ sealed interface Page {
     data object Settings : Page
     /** [id] is null for a new one. */
     data class Place(val id: String?) : Page
+    /** [id] is null for a new one. */
+    data class Shortcut(val id: String?) : Page
 }
 
 class MainActivity : ComponentActivity() {
@@ -75,6 +78,24 @@ fun App(vm: AppViewModel = viewModel()) {
         if (!vm.allowed) ask.launch(PERMISSIONS)
     }
 
+    LaunchedEffect(Unit) {
+        Launch.pending.collect { id ->
+            if (id == null) return@collect
+            Launch.pending.value = null
+            val shortcut = vm.data.shortcuts.firstOrNull { it.id == id }
+            val preset = shortcut?.let { vm.preset(it.preset) }
+            if (preset == null) {
+                vm.say("That shortcut is no longer in Quickcal.")
+                return@collect
+            }
+            val travel = preset.kind == Kind.TRAVEL
+            // A trip with an address missing can't be added blind; its page asks for it.
+            val unready = travel && listOf(preset.from, preset.to).any { vm.place(it)?.address.isNullOrBlank() }
+            if (shortcut.tap == Tap.ADD && !unready) vm.quickAdd(preset)
+            else stack = listOf(Page.Home, if (travel) Page.Travel(preset.id) else Page.Add(preset.id))
+        }
+    }
+
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
         vm.notices.collect { n ->
@@ -96,6 +117,7 @@ fun App(vm: AppViewModel = viewModel()) {
                 is Page.Edit -> EditScreen(vm, page.preset, back)
                 Page.Settings -> SettingsScreen(vm, open, back)
                 is Page.Place -> PlaceScreen(vm, page.id, back)
+                is Page.Shortcut -> ShortcutScreen(vm, page.id, back)
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 80.dp))

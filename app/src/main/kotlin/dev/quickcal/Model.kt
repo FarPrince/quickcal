@@ -69,6 +69,12 @@ data class Preset(
 
 data class Place(val id: String = newId(), val name: String, val address: String = "")
 
+/** What tapping a shortcut does. */
+enum class Tap(val label: String) { ADD("Add it now"), OPEN("Fill in first") }
+
+/** A launcher shortcut to a preset. A blank [name] means the preset's. */
+data class Shortcut(val id: String = newId(), val preset: String, val tap: Tap = Tap.ADD, val name: String = "")
+
 data class AppData(
     val presets: List<Preset>,
     val places: List<Place>,
@@ -87,6 +93,8 @@ data class AppData(
     val weights: Map<String, Double> = emptyMap(),
     /** Events this app added, so that they don't count as the calendar's habit. Newest last. */
     val added: List<Long> = emptyList(),
+    /** In the order the launcher lists them. */
+    val shortcuts: List<Shortcut> = emptyList(),
 )
 
 fun newId(): String = UUID.randomUUID().toString().take(8)
@@ -144,6 +152,7 @@ fun AppData.toJson(): String = JSONObject()
     .put("hideExplanations", hideExplanations)
     .put("weights", JSONObject().also { o -> weights.forEach { (k, v) -> o.put(k, v) } })
     .put("added", JSONArray(added))
+    .put("shortcuts", JSONArray(shortcuts.map { JSONObject().put("id", it.id).put("preset", it.preset).put("tap", it.tap.name).put("name", it.name) }))
     .toString()
 
 private fun Preset.json() = JSONObject()
@@ -190,6 +199,9 @@ fun appDataFromJson(text: String): AppData {
         travelReminder = o.optInt("travelReminder", 10),
         hideExplanations = o.optBoolean("hideExplanations"),
         weights = o.optJSONObject("weights")?.let { w -> w.keys().asSequence().associateWith { w.getDouble(it) } } ?: emptyMap(),
+        shortcuts = o.optJSONArray("shortcuts")?.map {
+            Shortcut(it.getString("id"), it.getString("preset"), Tap.entries.firstOrNull { t -> t.name == it.optString("tap") } ?: Tap.ADD, it.optString("name"))
+        }.orEmpty(),
         added = o.optJSONArray("added")?.let { a -> (0 until a.length()).map { a.getLong(it) } }.orEmpty(),
         remembered = remembered?.keys()?.asSequence()?.associateWith { remembered.getJSONArray(it).strings() } ?: emptyMap(),
     )
