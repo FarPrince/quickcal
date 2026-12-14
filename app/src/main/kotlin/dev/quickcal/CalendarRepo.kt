@@ -14,7 +14,7 @@ data class Alert(val minutes: Int, val method: Int)
 /** What to write when the calendar has no history to copy: Android's marker for "the calendar's default". */
 val DEFAULT_ALERT = Alert(Reminders.MINUTES_DEFAULT, Reminders.METHOD_DEFAULT)
 
-data class Cal(val id: Long, val name: String, val account: String, val color: Int, val primary: Boolean)
+data class Cal(val id: Long, val name: String, val account: String, val color: Int, val primary: Boolean, val google: Boolean = false)
 
 /** A new event, with everything the calendar needs. */
 data class NewEvent(
@@ -24,6 +24,8 @@ data class NewEvent(
     val end: Long,
     /** Minutes before, [CALENDAR_REMINDER], or null for none. */
     val reminder: Int?,
+    /** Hidden from people the calendar is shared with. */
+    val private: Boolean = false,
 )
 
 /**
@@ -35,12 +37,12 @@ class CalendarRepo(private val resolver: ContentResolver) {
         val out = mutableListOf<Cal>()
         resolver.query(
             Calendars.CONTENT_URI,
-            arrayOf(Calendars._ID, Calendars.CALENDAR_DISPLAY_NAME, Calendars.ACCOUNT_NAME, Calendars.CALENDAR_COLOR, Calendars.IS_PRIMARY),
+            arrayOf(Calendars._ID, Calendars.CALENDAR_DISPLAY_NAME, Calendars.ACCOUNT_NAME, Calendars.CALENDAR_COLOR, Calendars.IS_PRIMARY, Calendars.ACCOUNT_TYPE),
             "${Calendars.CALENDAR_ACCESS_LEVEL} >= ? AND ${Calendars.VISIBLE} = 1",
             arrayOf(Calendars.CAL_ACCESS_CONTRIBUTOR.toString()),
             Calendars.CALENDAR_DISPLAY_NAME,
         )?.use { c ->
-            while (c.moveToNext()) out += Cal(c.getLong(0), c.getString(1).orEmpty(), c.getString(2).orEmpty(), c.getInt(3), c.getInt(4) == 1)
+            while (c.moveToNext()) out += Cal(c.getLong(0), c.getString(1).orEmpty(), c.getString(2).orEmpty(), c.getInt(3), c.getInt(4) == 1, c.getString(5) == "com.google")
         }
         return out
     }
@@ -106,6 +108,7 @@ class CalendarRepo(private val resolver: ContentResolver) {
             put(Events.EVENT_LOCATION, e.text.location)
             put(Events.DTSTART, e.start)
             put(Events.DTEND, e.end)
+            if (e.private) put(Events.ACCESS_LEVEL, Events.ACCESS_PRIVATE)
             put(Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
         }) ?: error("The calendar didn't take the event.")
         val id = ContentUris.parseId(uri)

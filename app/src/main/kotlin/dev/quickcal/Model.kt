@@ -67,7 +67,16 @@ data class Preset(
     val line: String = "",
 )
 
-data class Place(val id: String = newId(), val name: String, val address: String = "")
+data class Place(
+    val id: String = newId(),
+    val name: String,
+    val address: String = "",
+    /** What Google Maps calls the address, when it was picked from a suggestion. */
+    val mapsName: String = "",
+) {
+    /** How travel events name it. */
+    val title get() = mapsName.ifBlank { name }
+}
 
 data class AppData(
     val presets: List<Preset>,
@@ -78,7 +87,7 @@ data class AppData(
     val rounding: Rounding = Rounding.NEAREST,
     /** Reminders for presets that don't say otherwise, in minutes before, or [NO_REMINDER]. */
     val eventReminder: Int = NO_REMINDER,
-    val travelReminder: Int = 10,
+    val travelReminder: Int = CALENDAR_REMINDER,
     /** What was typed into fields before, newest first, by [memoryKey]. */
     val remembered: Map<String, List<String>> = emptyMap(),
     /** Leaves out the lines of text that only explain things. */
@@ -106,7 +115,7 @@ val PALETTE = listOf(
 fun defaults(): AppData {
     val home = Place("home", "Home")
     val work = Place("work", "Work")
-    val bocconi = Place("uni", "Bocconi", "Università Bocconi, Milano")
+    val bocconi = Place("uni", "Bocconi", "Università Bocconi, Milano", "Università Bocconi")
     fun travel(id: String, from: Place, to: Place) = Preset(
         id, "${from.name} → ${to.name}", Kind.TRAVEL, "transit", PALETTE[7], from = from.id, to = to.id,
     )
@@ -134,7 +143,7 @@ private fun JSONArray.strings() = (0 until length()).map { getString(it) }
 
 fun AppData.toJson(): String = JSONObject()
     .put("presets", JSONArray(presets.map { it.json() }))
-    .put("places", JSONArray(places.map { JSONObject().put("id", it.id).put("name", it.name).put("address", it.address) }))
+    .put("places", JSONArray(places.map { JSONObject().put("id", it.id).put("name", it.name).put("address", it.address).put("mapsName", it.mapsName) }))
     .put("calendarId", calendarId)
     .put("roundMinutes", roundMinutes)
     .put("rounding", rounding.name)
@@ -144,6 +153,7 @@ fun AppData.toJson(): String = JSONObject()
     .put("hideExplanations", hideExplanations)
     .put("weights", JSONObject().also { o -> weights.forEach { (k, v) -> o.put(k, v) } })
     .put("added", JSONArray(added))
+    .put("version", 2)
     .toString()
 
 private fun Preset.json() = JSONObject()
@@ -160,6 +170,8 @@ private fun Preset.json() = JSONObject()
 fun appDataFromJson(text: String): AppData {
     val o = JSONObject(text)
     val remembered = o.optJSONObject("remembered")
+    // Travel used to start at 10 minutes; it now starts as Maps' own events do, on the calendar's default.
+    val travel = o.optInt("travelReminder", 10)
     // Data saved before there was a default for travel wrote its 10 minutes on every travel preset.
     val old = !o.has("travelReminder")
     return AppData(
@@ -182,12 +194,12 @@ fun appDataFromJson(text: String): AppData {
                 },
             )
         },
-        places = o.getJSONArray("places").map { Place(it.getString("id"), it.getString("name"), it.getString("address")) },
+        places = o.getJSONArray("places").map { Place(it.getString("id"), it.getString("name"), it.getString("address"), it.optString("mapsName")) },
         calendarId = if (o.has("calendarId")) o.getLong("calendarId") else null,
         roundMinutes = o.optInt("roundMinutes", 15),
         rounding = Rounding.entries.firstOrNull { it.name == o.optString("rounding") } ?: Rounding.NEAREST,
         eventReminder = o.optInt("eventReminder", NO_REMINDER),
-        travelReminder = o.optInt("travelReminder", 10),
+        travelReminder = if (!o.has("version") && travel == 10) CALENDAR_REMINDER else travel,
         hideExplanations = o.optBoolean("hideExplanations"),
         weights = o.optJSONObject("weights")?.let { w -> w.keys().asSequence().associateWith { w.getDouble(it) } } ?: emptyMap(),
         added = o.optJSONArray("added")?.let { a -> (0 until a.length()).map { a.getLong(it) } }.orEmpty(),

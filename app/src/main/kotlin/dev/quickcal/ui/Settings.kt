@@ -72,13 +72,14 @@ fun PlaceScreen(vm: AppViewModel, id: String?, back: () -> Unit) {
     val place = remember(id) { id?.let { vm.place(it) } ?: Place(name = "") }
     var name by remember(place.id) { mutableStateOf(place.name) }
     var address by remember(place.id) { mutableStateOf(place.address) }
+    var mapsName by remember(place.id) { mutableStateOf(place.mapsName) }
     val known = id != null
     val trips = vm.tripsUsing(place)
     val clash = vm.data.places.any { it.id != place.id && it.name.equals(name.trim(), ignoreCase = true) }
     FormPage(if (known) "Place" else "New place", back, bottom = {
         if (known) BigButton("Remove", { vm.deletePlace(place); back() }, tonal = true, destructive = true)
         BigButton("Save", {
-            val saved = place.copy(name = name.trim(), address = address.trim())
+            val saved = place.copy(name = name.trim(), address = address.trim(), mapsName = mapsName)
             vm.update { d ->
                 d.copy(places = if (known) d.places.map { if (it.id == saved.id) saved else it } else d.places + saved)
             }
@@ -86,8 +87,10 @@ fun PlaceScreen(vm: AppViewModel, id: String?, back: () -> Unit) {
         }, enabled = name.isNotBlank() && !clash)
     }) {
         Input(name, { name = it }, "Name")
-        AddressField(vm, address, { address = it }, "Address")
-        Suggestions(knownAddresses(vm.past).filter { it != address }.take(4)) { address = it }
+        // Typing over an address forgets Maps' name for the old one.
+        AddressField(vm, address, { address = it; mapsName = "" }, "Address", onPick = { mapsName = it.name })
+        // These come from the titles of Maps' own events, so they are its names too.
+        Suggestions(knownAddresses(vm.past).filter { it != address }.take(4)) { address = it; mapsName = it }
         if (known && trips.isNotEmpty()) Hint("Removing it also removes ${trips.joinToString { it.name }}.")
     }
 }
