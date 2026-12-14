@@ -1,0 +1,4 @@
+<resources>
+    <style name="Theme.Quickcal" parent="android:Theme.Material.Light.NoActionBar" />
+    <color name="ic_bg">#FF4F5B92</color>
+</resources>

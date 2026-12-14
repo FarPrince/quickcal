@@ -1,0 +1,223 @@
+package dev.quickcal
+
+import android.Manifest
+import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentUris
+import android.content.ContentValues
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Looper
+import android.provider.CalendarContract
+import android.provider.CalendarContract.Calendars
+import android.provider.CalendarContract.Events
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.core.app.ApplicationProvider
+import dev.m3e.M3ETheme
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.time.Instant
+
+/** The phone's calendar, as much of it as the app uses. */
+class FakeCalendar : ContentProvider() {
+    val events = linkedMapOf<Long, ContentValues>()
+    val reminders = mutableListOf<ContentValues>()
+    private var next = 100L
+    override fun onCreate() = true
+    override fun getType(uri: Uri): String? = null
+    override fun update(uri: Uri, v: ContentValues?, s: String?, a: Array<out String>?) = 0
+
+    override fun query(uri: Uri, projection: Array<out String>?, s: String?, a: Array<out String>?, order: String?): Cursor {
+        val cols = projection!!
+        val c = MatrixCursor(cols)
+        val rows: List<Map<String, Any?>> = if (uri.path!!.contains("calendars")) listOf(
+            mapOf(Calendars._ID to 1L, Calendars.CALENDAR_DISPLAY_NAME to "me@gmail.com", Calendars.ACCOUNT_NAME to "me@gmail.com", Calendars.CALENDAR_COLOR to 0, Calendars.IS_PRIMARY to 1),
+        ) else listOf(
+            Triple("Dinner", "w/ Ben, Ana", "Trattoria"), Triple("Dinner", "w/ Ana", "Trattoria"), Triple("Lunch", "w/ Cleo", ""),
+        ).map { (title, text, place) ->
+            mapOf(Events.TITLE to title, Events.DESCRIPTION to text, Events.EVENT_LOCATION to place, Events.DTSTART to 0L, Events.DTEND to 1_800_000L)
+        }
+        rows.forEach { row -> c.addRow(cols.map { row[it] }) }
+        return c
+    }
+
+    override fun insert(uri: Uri, values: ContentValues?): Uri {
+        if (uri.path!!.contains("reminders")) { reminders += values!!; return ContentUris.withAppendedId(uri, 1) }
+        events[++next] = values!!
+        return ContentUris.withAppendedId(uri, next)
+    }
+
+    override fun delete(uri: Uri, s: String?, a: Array<out String>?): Int = if (events.remove(ContentUris.parseId(uri)) != null) 1 else 0
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w411dp-h891dp-xxhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ScreensTest {
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    private val app: Application = ApplicationProvider.getApplicationContext()
+    private lateinit var calendar: FakeCalendar
+    private lateinit var vm: AppViewModel
+
+    @Before fun start() {
+        app.getSharedPreferences("quickcal", 0).edit().clear().commit()
+        calendar = Robolectric.setupContentProvider(FakeCalendar::class.java, CalendarContract.AUTHORITY)
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+        vm = AppViewModel(app)
+    }
+
+    private fun show() {
+        ui.setContent { M3ETheme(dynamic = false) { androidx.compose.material3.Surface { App(vm) } } }
+        ui.waitUntil(5000) { vm.calendars.isNotEmpty() }
+    }
+
+    private fun shot(name: String) {
+        ui.waitForIdle()
+        val dir = File("build/screens").apply { mkdirs() }
+        File(dir, "$name.png").outputStream().use { ui.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun added(n: Int = 1) {
+        ui.waitUntil(5000) { shadowOf(Looper.getMainLooper()).idle(); calendar.events.size == n }
+    }
+
+    /** The reminder row is written just after its event. */
+    private fun reminded(): Int {
+        ui.waitUntil(5000) { shadowOf(Looper.getMainLooper()).idle(); calendar.reminders.isNotEmpty() }
+        return calendar.reminders.single().getAsInteger("minutes")
+    }
+
+    @Test fun oneTapAddsItNowAndUndoTakesItBack() {
+        show()
+        shot("home")
+        ui.onNodeWithContentDescription("Add Dinner now").performClick()
+        added()
+        val e = calendar.events.values.single()
+        assertEquals("Dinner", e.getAsString(Events.TITLE))
+        assertEquals(30 * 60_000L, e.getAsLong(Events.DTEND) - e.getAsLong(Events.DTSTART))
+        assertEquals("on a quarter hour", 0L, e.getAsLong(Events.DTSTART) % (15 * 60_000L))
+        ui.waitUntil(5000) { ui.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Undo").performClick()
+        ui.waitUntil(5000) { calendar.events.isEmpty() }
+    }
+
+    @Test fun fillInWhoBeforeAdding() {
+        show()
+        ui.onNodeWithText("Dinner").performClick()
+        ui.onNodeWithText("Ben").performScrollTo().performClick()
+        // Typed but not confirmed still counts.
+        ui.onNodeWithText("Add with").performScrollTo().performTextInput("Mia")
+        shot("add")
+        ui.onNode(hasText("Add · ", substring = true) and hasClickAction()).performClick()
+        added()
+        assertEquals("w/ Ben, Mia", calendar.events.values.single().getAsString(Events.DESCRIPTION))
+        assertEquals(listOf("Ben", "Mia"), vm.data.remembered.values.single())
+    }
+
+    @Test fun pickALineAndItIsWrittenLikeMaps() {
+        vm.update { d ->
+            d.copy(places = d.places.map { if (it.address.isBlank()) it.copy(address = "${it.name} street 1") else it })
+        }
+        vm.lookUp = { _, _, _ -> parseRoutes(answer(), Instant.now()) }
+        show()
+        ui.onNodeWithText("Home → Bocconi").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("3 → 9", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Preferred line or bus (optional)").performTextInput("9")
+        shot("travel")
+        ui.onNode(hasText("Add · leave", substring = true) and hasClickAction()).performClick()
+        added()
+        val e = calendar.events.values.single()
+        assertEquals("Travel to Bocconi", e.getAsString(Events.TITLE))
+        assertEquals("Centrale Fs", e.getAsString(Events.EVENT_LOCATION))
+        val text = e.getAsString(Events.DESCRIPTION)
+        assert(text.startsWith("Walk 3 min (345 m)\n\n\nTake 3 San Donato")) { text }
+        assertEquals(10, reminded())
+        assertEquals("9", vm.preset("home-uni")!!.line)
+    }
+
+    @Test fun oneTapTravelNeverSwapsInAnotherLine() {
+        vm.update { d ->
+            d.copy(places = d.places.map { if (it.address.isBlank()) it.copy(address = "${it.name} street 1") else it })
+        }
+        vm.lookUp = { _, _, _ -> parseRoutes(answer(), Instant.now()) }
+        vm.savePreset(vm.preset("home-uni")!!.copy(line = "91"))
+        show()
+        ui.onNodeWithContentDescription("Add the next Home → Bocconi").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("No 91", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, calendar.events.size)
+        vm.savePreset(vm.preset("home-uni")!!.copy(line = "9"))
+        // The message just shown can lie over the button, so press it directly rather than by touch.
+        ui.onNodeWithContentDescription("Add the next Home → Bocconi").performSemanticsAction(SemanticsActions.OnClick)
+        added()
+        assertEquals("Travel to Bocconi", calendar.events.values.single().getAsString(Events.TITLE))
+    }
+
+    @Test fun remindersAndRoundingFollowSettings() {
+        show()
+        ui.onNodeWithContentDescription("Settings").performClick()
+        ui.onNodeWithText("30").performScrollTo().performClick()
+        ui.onNodeWithText("Later").performScrollTo().performClick()
+        ui.onNodeWithText("Events").performScrollTo().performClick()
+        ui.onNodeWithText("15 min before").performClick()
+        shot("settings")
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithContentDescription("Add Lunch now").performScrollTo().performClick()
+        added()
+        assertEquals(15, reminded())
+        assertEquals("on a half hour", 0L, calendar.events.values.single().getAsLong(Events.DTSTART) % (30 * 60_000L))
+        assert(calendar.events.values.single().getAsLong(Events.DTSTART) >= System.currentTimeMillis() - 60_000)
+    }
+
+    @Test fun aPresetOrOneEventCanDiffer() {
+        vm.update { it.copy(eventReminder = 30) }
+        vm.savePreset(vm.preset("gym")!!.copy(reminder = NO_REMINDER))
+        show()
+        ui.onNodeWithText("Dinner").performScrollTo().performClick()
+        ui.onNodeWithText("30 min before").performScrollTo().performClick()
+        ui.onNodeWithText("1 h before").performClick()
+        ui.onNode(hasText("Add · ", substring = true) and hasClickAction()).performClick()
+        added()
+        assertEquals(60, reminded())
+        calendar.reminders.clear()
+        // The message just shown can lie over the button, so press it directly rather than by touch.
+        ui.onNodeWithContentDescription("Add Gym now").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        added(2)
+        ui.waitUntil(5000) { ui.onAllNodesWithText("Gym · ", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, calendar.reminders.size)
+    }
+
+    @Config(sdk = [36], qualifiers = "w411dp-h891dp-night-xxhdpi")
+    @Test fun dark() {
+        show()
+        shot("home-dark")
+    }
+
+    @Test fun otherPages() {
+        show()
+        ui.onNodeWithContentDescription("Settings").performClick()
+        shot("settings")
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithText("New preset").performClick()
+        shot("new-preset")
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithText("Dinner").performTouchInput { longClick() }
+        shot("edit")
+        ui.onNodeWithText("Save").performClick()
+    }
+}

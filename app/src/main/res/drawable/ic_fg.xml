@@ -1,0 +1,7 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- A calendar page with a lightning bolt. -->
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="4.5" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M40,36h28a8,8 0,0 1,8 8v24a8,8 0,0 1,-8 8h-28a8,8 0,0 1,-8 -8v-24a8,8 0,0 1,8 -8zM32,48h44M43,31v9M65,31v9" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M57,52l-11,13h8l-3,9l12,-14h-8z" />
+</vector>
