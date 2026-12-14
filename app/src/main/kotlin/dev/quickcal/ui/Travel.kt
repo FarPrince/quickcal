@@ -151,7 +151,7 @@ fun TravelScreen(vm: AppViewModel, presetId: String, open: (Page) -> Unit, back:
         else if (ready) OutlinedButton(onClick = { search(!routes.isNullOrEmpty()) }, modifier = Modifier.fillMaxWidth(), shapes = ButtonDefaults.shapes()) {
             Text(if (routes.isNullOrEmpty()) "Look again" else "Later departures")
         }
-        ReminderPicker(reminder, { reminder = it ?: NO_REMINDER })
+        ReminderPicker(reminder, { reminder = it ?: NO_REMINDER }, usual = vm.usual[vm.calendarFor(preset)?.id])
     }
 
     if (dayDialog) DayPickerDialog(date, onPick = { date = it }, onDismiss = { dayDialog = false })
@@ -165,8 +165,8 @@ fun AddressInput(vm: AppViewModel, place: Place) {
     fun save(address: String) = vm.update { d ->
         d.copy(places = d.places.map { if (it.id == place.id) it.copy(address = address.trim()) else it })
     }
-    Input(
-        text, { text = it }, "Address of ${place.name}", onDone = { if (text.isNotBlank()) save(text) },
+    AddressField(
+        vm, text, { text = it }, "Address of ${place.name}", onPick = ::save, onDone = { if (text.isNotBlank()) save(text) },
         trailing = if (text.isBlank()) null else ({ TextButton(onClick = { save(text) }, shapes = ButtonDefaults.shapes()) { Text("Save") } }),
     )
     Suggestions(knownAddresses(vm.past).take(4)) { save(it) }

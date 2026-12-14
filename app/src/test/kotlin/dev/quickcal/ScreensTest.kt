@@ -13,6 +13,9 @@ import android.os.Looper
 import android.provider.CalendarContract
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
+import android.provider.CalendarContract.Reminders
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
@@ -38,6 +41,10 @@ class FakeCalendar : ContentProvider() {
     val events = linkedMapOf<Long, ContentValues>()
     val reminders = mutableListOf<ContentValues>()
     private var next = 100L
+    /** Minutes before, on every event already there. */
+    var habit = listOf<Int>()
+    /** How many more dinners with Ana there were lately. */
+    var dinners = 0
     override fun onCreate() = true
     override fun getType(uri: Uri): String? = null
     override fun update(uri: Uri, v: ContentValues?, s: String?, a: Array<out String>?) = 0
@@ -45,12 +52,19 @@ class FakeCalendar : ContentProvider() {
     override fun query(uri: Uri, projection: Array<out String>?, s: String?, a: Array<out String>?, order: String?): Cursor {
         val cols = projection!!
         val c = MatrixCursor(cols)
-        val rows: List<Map<String, Any?>> = if (uri.path!!.contains("calendars")) listOf(
-            mapOf(Calendars._ID to 1L, Calendars.CALENDAR_DISPLAY_NAME to "me@gmail.com", Calendars.ACCOUNT_NAME to "me@gmail.com", Calendars.CALENDAR_COLOR to 0, Calendars.IS_PRIMARY to 1),
-        ) else listOf(
+        val old = listOf(
             Triple("Dinner", "w/ Ben, Ana", "Trattoria"), Triple("Dinner", "w/ Ana", "Trattoria"), Triple("Lunch", "w/ Cleo", ""),
-        ).map { (title, text, place) ->
-            mapOf(Events.TITLE to title, Events.DESCRIPTION to text, Events.EVENT_LOCATION to place, Events.DTSTART to 0L, Events.DTEND to 1_800_000L)
+        ).map { Triple(it.first, it.second, it.third) to 0L } +
+            (1..dinners).map { Triple("Dinner", "w/ Ana", "Trattoria") to System.currentTimeMillis() - it * 86_400_000L }
+        val rows: List<Map<String, Any?>> = if (uri.path!!.contains("reminders")) old.indices.flatMap { i ->
+            habit.map { mapOf(Reminders.EVENT_ID to i + 1L, Reminders.MINUTES to it, Reminders.METHOD to Reminders.METHOD_ALERT) }
+        } else if (uri.path!!.contains("calendars")) listOf(
+            mapOf(Calendars._ID to 1L, Calendars.CALENDAR_DISPLAY_NAME to "me@gmail.com", Calendars.ACCOUNT_NAME to "me@gmail.com", Calendars.CALENDAR_COLOR to 0, Calendars.IS_PRIMARY to 1),
+        ) else old.mapIndexed { i, (event, start) ->
+            mapOf(
+                Events._ID to i + 1L, Events.TITLE to event.first, Events.DESCRIPTION to event.second,
+                Events.EVENT_LOCATION to event.third, Events.DTSTART to start, Events.DTEND to start + 1_800_000L,
+            )
         }
         rows.forEach { row -> c.addRow(cols.map { row[it] }) }
         return c
@@ -206,6 +220,101 @@ class ScreensTest {
     @Test fun dark() {
         show()
         shot("home-dark")
+    }
+
+    private fun waitFor(text: String) =
+        ui.waitUntil(5000) { shadowOf(Looper.getMainLooper()).idle(); ui.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
+
+    @Test fun removingAPlaceTakesItsTripsAndUndoBringsThemBack() {
+        show()
+        val before = vm.data
+        ui.onNodeWithContentDescription("Settings").performClick()
+        ui.onNodeWithText("Home").performScrollTo().performClick()
+        shot("remove-place")
+        ui.onNodeWithText("Removing it also removes", substring = true).assertExists()
+        ui.onNodeWithText("Remove").performClick()
+        ui.waitForIdle()
+        assertEquals(listOf("work", "uni"), vm.data.places.map { it.id })
+        assertEquals(0, vm.data.presets.count { it.from == "home" || it.to == "home" })
+        waitFor("Home removed with 4 trips")
+        ui.onNodeWithText("Undo").performSemanticsAction(SemanticsActions.OnClick)
+        ui.waitForIdle()
+        assertEquals(before.places, vm.data.places)
+        assertEquals(before.presets, vm.data.presets)
+    }
+
+    @Test fun addressesDropDownAsYouType() {
+        val asked = mutableListOf<String>()
+        vm.searchPlaces = { asked += it; listOf(PlaceHit("Via Roberto Sarfatti, 25, Milan", "Via Roberto Sarfatti, 25", "Milan")) }
+        show()
+        ui.onNodeWithContentDescription("Settings").performClick()
+        ui.onNodeWithText("Home").performScrollTo().performClick()
+        ui.onNode(hasText("Address") and hasSetTextAction()).performTextInput("via sarf")
+        waitFor("Via Roberto Sarfatti, 25")
+        shot("address")
+        ui.onNodeWithText("Via Roberto Sarfatti, 25").performClick()
+        ui.onNodeWithText("Save").performClick()
+        ui.waitForIdle()
+        assertEquals("Via Roberto Sarfatti, 25, Milan", vm.place("home")!!.address)
+        assertEquals(listOf("via sarf"), asked)
+    }
+
+    @Test fun dropdownAndTextFieldsWriteThemselves() {
+        val where = Field("where", "Where", type = FieldType.CHOICE, options = listOf("Mensa", "Sushi bar"), value = "Mensa", slot = Slot.LOCATION)
+        val note = Field("note", "Note", type = FieldType.TEXT, value = "Bring cash")
+        vm.savePreset(vm.preset("dinner")!!.copy(fields = listOf(where, note)))
+        show()
+        ui.onNodeWithContentDescription("Add Dinner now").performClick()
+        added()
+        assertEquals("Mensa", calendar.events.values.single().getAsString(Events.EVENT_LOCATION))
+        assertEquals("Bring cash", calendar.events.values.single().getAsString(Events.DESCRIPTION))
+        ui.onNodeWithText("Dinner").performClick()
+        ui.onAllNodesWithText("Mensa").onFirst().performScrollTo().performClick()
+        ui.onNodeWithText("Sushi bar").performClick()
+        ui.onNode(hasText("Text for note") and hasSetTextAction()).performScrollTo().performTextReplacement("Window seat")
+        shot("fields")
+        ui.onNode(hasText("Add · ", substring = true) and hasClickAction()).performClick()
+        added(2)
+        val last = calendar.events.values.last()
+        assertEquals("Sushi bar", last.getAsString(Events.EVENT_LOCATION))
+        assertEquals("Window seat", last.getAsString(Events.DESCRIPTION))
+    }
+
+    @Test fun whoNearlyAlwaysComesIsFilledIn() {
+        calendar.dinners = 6
+        show()
+        ui.waitUntil(5000) { vm.past.size > 3 }
+        ui.onNodeWithText("Dinner").performClick()
+        waitFor("Filled in from what you usually add.")
+        shot("add")
+        ui.onNode(hasText("Add · ", substring = true) and hasClickAction()).performClick()
+        added()
+        assertEquals("w/ Ana", calendar.events.values.single().getAsString(Events.DESCRIPTION))
+    }
+
+    @Test fun calendarDefaultCopiesWhatItsEventsHave() {
+        calendar.habit = listOf(30)
+        vm.update { it.copy(eventReminder = CALENDAR_REMINDER) }
+        show()
+        ui.waitUntil(5000) { shadowOf(Looper.getMainLooper()).idle(); vm.usual.isNotEmpty() }
+        ui.onNodeWithContentDescription("Settings").performClick()
+        ui.onNodeWithText("Calendar default (30 min before)").assertExists()
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithContentDescription("Add Dinner now").performClick()
+        assertEquals(30, reminded())
+        assertEquals(Reminders.METHOD_ALERT, calendar.reminders.single().getAsInteger(Reminders.METHOD))
+    }
+
+    @Test fun explanationsCanBeHidden() {
+        show()
+        ui.onNodeWithContentDescription("Settings").performClick()
+        ui.onNodeWithText("Google Maps is read", substring = true).assertExists()
+        ui.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)).performScrollTo().performClick()
+        ui.waitForIdle()
+        shot("settings-bare")
+        ui.onNodeWithText("Google Maps is read", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("A preset can have its own", substring = true).assertDoesNotExist()
+        assertEquals(true, vm.data.hideExplanations)
     }
 
     @Test fun otherPages() {

@@ -77,7 +77,9 @@ class EventTextTest {
     }
 
     @Test fun dataSurvivesSaving() {
-        val d = defaults().copy(rounding = Rounding.LATER, eventReminder = 5, travelReminder = NO_REMINDER, calendarId = 7, remembered = mapOf("a" to listOf("b")))
+        val d = defaults().copy(rounding = Rounding.LATER, eventReminder = 5, travelReminder = NO_REMINDER, calendarId = 7, remembered = mapOf("a" to listOf("b")),
+            hideExplanations = true, weights = mapOf("preset" to 2.5), added = listOf(4L))
+            .let { it.copy(presets = it.presets.map { p -> p.copy(fields = p.fields + Field(label = "Where", type = FieldType.CHOICE, options = listOf("A", "B"), value = "B")) }) }
         assertEquals(d, appDataFromJson(d.toJson()))
     }
 }

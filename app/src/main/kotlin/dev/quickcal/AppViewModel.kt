@@ -39,6 +39,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var allowed by mutableStateOf(false)
         private set
+    /** What each calendar's events usually notify, by calendar id; missing when there's nothing to go by. */
+    var usual by mutableStateOf(mapOf<Long, List<Alert>>())
+        private set
 
     private val noticeChannel = Channel<Notice>(Channel.BUFFERED)
     val notices = noticeChannel.receiveAsFlow()
@@ -53,12 +56,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         allowed = app.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
             app.checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
         if (!allowed) return
+        val mine = data.added.toSet()
         viewModelScope.launch {
             val (c, p) = withContext(Dispatchers.IO) {
                 runCatching { repo.calendars() to repo.past() }.getOrDefault(emptyList<Cal>() to emptyList())
             }
             calendars = c
             past = p
+            usual = withContext(Dispatchers.IO) {
+                c.mapNotNull { cal -> runCatching { repo.usualAlerts(cal.id, mine) }.getOrNull()?.let { cal.id to it } }.toMap()
+            }
         }
     }
 
@@ -81,6 +88,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         say("${p.name} deleted", "Undo") { update { it.copy(presets = it.presets.toMutableList().apply { add(at.coerceAtMost(size), p) }) } }
     }
 
+    /** Removes a place and the trips that go from or to it, with one Undo for all of it. */
+    fun deletePlace(place: Place) {
+        val places = data.places
+        val presets = data.presets
+        val trips = tripsUsing(place)
+        update { d -> d.copy(places = d.places.filterNot { it.id == place.id }, presets = d.presets - trips.toSet()) }
+        val also = when (trips.size) { 0 -> ""; 1 -> " with 1 trip"; else -> " with ${trips.size} trips" }
+        say("${place.name} removed$also", "Undo") { update { it.copy(places = places, presets = presets) } }
+    }
+
+    fun tripsUsing(place: Place) = data.presets.filter { it.kind == Kind.TRAVEL && (it.from == place.id || it.to == place.id) }
+
     fun calendarFor(preset: Preset?): Cal? =
         listOfNotNull(preset?.calendarId, data.calendarId).firstNotNullOfOrNull { id -> calendars.firstOrNull { it.id == id } }
             // The personal Google account's own calendar, if there is one.
@@ -99,15 +118,48 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         d.copy(remembered = m)
     }
 
-    fun suggestionsFor(field: Field, preset: Preset): List<String> =
-        (data.remembered[field.memoryKey()].orEmpty() + suggestions(past, field, preset.name)).distinct().take(12)
+    // Reading a year of events for a field is too slow to redo at every keystroke.
+    private var readFrom: List<Past>? = null
+    private val read = HashMap<Pair<Field, String>, List<Use>>()
+    private fun history(field: Field, name: String): List<Use> {
+        if (readFrom !== past) {
+            read.clear()
+            readFrom = past
+        }
+        return read.getOrPut(field to name) { uses(past, field, name) }
+    }
+
+    /** The values this field could take this time, most likely first. */
+    fun guesses(field: Field, preset: Preset, now: Situation): List<Guess> =
+        guess(history(field, preset.name), field.options + data.remembered[field.memoryKey()].orEmpty(), now, data.weights)
+
+    /** Learns from what was added: [offered] is what each field could have taken, and what it did take. */
+    fun learnFrom(offered: List<Pair<List<Guess>, List<String>>>) = update { d ->
+        d.copy(weights = offered.fold(d.weights) { w, (guesses, chosen) ->
+            // A field left empty says nothing about which value was right.
+            if (chosen.isEmpty()) w else learn(w, guesses.take(8), chosen)
+        })
+    }
+
+    /** Address suggestions for what is being typed; tests put their own answer here. */
+    var searchPlaces: suspend (String) -> List<PlaceHit> = { text -> withContext(Dispatchers.IO) { fetchSuggestions(text) } }
+
+    suspend fun places(text: String): List<PlaceHit> = try {
+        searchPlaces(text)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        emptyList()
+    }
 
     /** Writes the event, then offers to take it back. [then] runs once it is in the calendar. */
     fun add(e: NewEvent, then: () -> Unit = {}) {
         viewModelScope.launch {
-            val id = runCatching { withContext(Dispatchers.IO) { repo.add(e) } }
+            val mine = data.added.toSet()
+            val id = runCatching { withContext(Dispatchers.IO) { repo.add(e, mine) } }
             id.onFailure { say(it.message ?: "Couldn't add the event.") }
             id.onSuccess { eventId ->
+                update { it.copy(added = (it.added + eventId).takeLast(500)) }
                 val from = Instant.ofEpochMilli(e.start).local()
                 val to = Instant.ofEpochMilli(e.end).local()
                 say("${e.text.title} · ${from.hm()}–${to.hm()}", "Undo") {
@@ -128,8 +180,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val start = now()
         add(
             NewEvent(
-                cal.id, compose(p.name, p.location, p.description, emptyList()),
-                start.toInstant().toEpochMilli(), start.plusMinutes(p.minutes.toLong()).toInstant().toEpochMilli(), data.reminderFor(p).takeIf { it >= 0 },
+                cal.id, compose(p.name, p.location, p.description, p.fields.map { it to it.fixed() }),
+                start.toInstant().toEpochMilli(), start.plusMinutes(p.minutes.toLong()).toInstant().toEpochMilli(), data.reminderFor(p).takeIf { it != NO_REMINDER },
             ),
         )
     }
@@ -155,7 +207,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             routeDescription(route, to.name, mapsLink(from.address, to.address)),
             route.boardAt,
         )
-        add(NewEvent(cal.id, text, route.leave.toEpochMilli(), route.arrive.toEpochMilli(), reminder.takeIf { it >= 0 }))
+        add(NewEvent(cal.id, text, route.leave.toEpochMilli(), route.arrive.toEpochMilli(), reminder.takeIf { it != NO_REMINDER }))
     }
 
     /** One tap on a travel preset: the next departure on the preferred line, or the next one at all. */

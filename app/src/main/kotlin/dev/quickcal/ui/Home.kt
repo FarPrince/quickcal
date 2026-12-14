@@ -60,7 +60,7 @@ fun HomeScreen(vm: AppViewModel, open: (Page) -> Unit, askPermission: () -> Unit
                 WarningCard("No calendar found", listOf("Add your Google account to the phone and turn on calendar sync."), Modifier.padding(bottom = 8.dp))
             }
             if (events.isEmpty() && trips.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                EmptyState(Icons.Rounded.CalendarMonth, "No presets", "Make one for anything you add often.")
+                EmptyState(Icons.Rounded.CalendarMonth, "No presets", if (LocalExplain.current) "Make one for anything you add often." else "")
             }
             items(events, key = { it.id }) { p ->
                 PresetCard(
@@ -103,7 +103,7 @@ fun HomeScreen(vm: AppViewModel, open: (Page) -> Unit, askPermission: () -> Unit
                 )
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Hint("Tap + to add it starting now. Tap a preset to fill it in first; hold it to change it.", Modifier.padding(4.dp, 12.dp))
+                Explain("Tap + to add it starting now. Tap a preset to fill it in first; hold it to change it.", Modifier.padding(4.dp, 12.dp))
             }
         }
         BottomActions(Modifier.navigationBarsPadding()) {

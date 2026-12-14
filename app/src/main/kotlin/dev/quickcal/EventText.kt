@@ -34,7 +34,7 @@ fun rounded(time: ZonedDateTime, step: Int, way: Rounding = Rounding.NEAREST): Z
 }
 
 /** An event already in the calendar, as far as suggestions care. */
-data class Past(val title: String, val description: String = "", val location: String = "", val minutes: Int = 0)
+data class Past(val title: String, val description: String = "", val location: String = "", val minutes: Int = 0, val start: Long = 0)
 
 private fun plain(html: String) = html
     .replace(Regex("(?i)<br\\s*/?>|</p>|</li>"), "\n")
@@ -44,28 +44,49 @@ private fun plain(html: String) = html
 private fun byUse(values: List<String>): List<String> =
     values.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
 
+private fun named(title: String, preset: String) =
+    title.trim().equals(preset.trim(), ignoreCase = true) || title.trim().startsWith("${preset.trim()} ", ignoreCase = true)
+
 /**
- * What past events put in this field. A description field is found by its prefix ("w/"), so one without a prefix
- * learns only from what you type here. A title field is what follows the preset's name ("Call Ana & Ben").
- * [past] is newest first, so among equally common values the latest comes first.
+ * What past events put in this field, one entry per event that had something. A description field is found by its
+ * prefix ("w/"); a list without one is looked for only in this preset's own events, on lines with its separator.
+ * A title field is what follows the preset's name ("Call Ana & Ben").
  */
-fun suggestions(past: List<Past>, field: Field, presetName: String): List<String> {
+fun uses(past: List<Past>, field: Field, presetName: String): List<Use> {
     val prefix = field.prefix.trim()
-    val tails: List<String> = when (field.slot) {
-        Slot.DESCRIPTION -> if (prefix.isEmpty()) emptyList() else past.flatMap { plain(it.description).lines() }
-            .map { it.trim() }.filter { it.startsWith(prefix, ignoreCase = true) }.map { it.substring(prefix.length) }
-        Slot.TITLE -> {
-            val head = listOf(presetName.trim(), prefix).filter { it.isNotEmpty() }.joinToString(" ") + " "
-            past.map { it.title.trim() }.filter { it.startsWith(head, ignoreCase = true) }.map { it.substring(head.length) }
-        }
-        Slot.LOCATION -> past.map { it.location.trim() }.filter { prefix.isEmpty() || it.startsWith(prefix) }.map { it.removePrefix(prefix) }
-    }
     val cut = field.separator.trim()
-    return byUse(
-        tails.flatMap { t -> val s = t.trim().removeSuffix(field.suffix.trim()); if (cut.isEmpty()) listOf(s) else s.split(cut) }
-            .map { it.trim() }.filter { it.isNotEmpty() && it.length <= 40 && "http" !in it },
-    )
+    fun values(tail: String): List<String> {
+        val s = tail.trim().removeSuffix(field.suffix.trim())
+        val parts = if (field.type != FieldType.LIST || cut.isEmpty()) listOf(s) else s.split(cut)
+        return parts.map { it.trim() }.filter { it.isNotEmpty() && it.length <= 40 && "http" !in it }
+    }
+    return past.mapNotNull { p ->
+        val own = named(p.title, presetName)
+        val tails: List<String> = when (field.slot) {
+            Slot.DESCRIPTION -> {
+                val lines = plain(p.description).lines().map { it.trim() }
+                if (prefix.isNotEmpty()) lines.filter { it.startsWith(prefix, ignoreCase = true) }.map { it.substring(prefix.length) }
+                else if (own && cut.isNotEmpty() && field.type == FieldType.LIST) lines.filter { cut in it }
+                else emptyList()
+            }
+            Slot.TITLE -> {
+                val head = listOf(presetName.trim(), prefix).filter { it.isNotEmpty() }.joinToString(" ") + " "
+                val title = p.title.trim()
+                if (title.startsWith(head, ignoreCase = true)) listOf(title.substring(head.length)) else emptyList()
+            }
+            Slot.LOCATION -> {
+                val l = p.location.trim()
+                if (l.isNotEmpty() && (prefix.isEmpty() || l.startsWith(prefix))) listOf(l.removePrefix(prefix)) else emptyList()
+            }
+        }
+        val found = tails.flatMap(::values).distinct()
+        if (found.isEmpty()) null else Use(found, p.location.trim(), p.start, own)
+    }
 }
+
+/** The field's past values, most common first; among equals the latest comes first, as [past] is newest first. */
+fun suggestions(past: List<Past>, field: Field, presetName: String): List<String> =
+    byUse(uses(past, field, presetName).flatMap { it.values })
 
 /** Places this kind of event has been at, most common first. */
 fun locations(past: List<Past>, presetName: String): List<String> = byUse(

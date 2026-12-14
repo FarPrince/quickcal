@@ -7,6 +7,9 @@ import java.util.UUID
 /** Where a field's text goes in the event. */
 enum class Slot(val label: String) { TITLE("Title"), DESCRIPTION("Description"), LOCATION("Location") }
 
+/** How a field is filled in: any number of values, one from a list, or a piece of text. */
+enum class FieldType(val label: String) { LIST("Several"), CHOICE("Dropdown"), TEXT("Text") }
+
 /**
  * Something filled in each time, written as [prefix] + the values joined by [separator] + [suffix]. With the defaults
  * of [with] that is "w/ Ana, Ben"; a shopping list is the same thing with no prefix and " / " between.
@@ -18,7 +21,15 @@ data class Field(
     val separator: String = ", ",
     val suffix: String = "",
     val slot: Slot = Slot.DESCRIPTION,
+    val type: FieldType = FieldType.LIST,
+    /** What a dropdown offers. */
+    val options: List<String> = emptyList(),
+    /** What a dropdown or text field starts with, and what the one-tap add writes. */
+    val value: String = "",
 ) {
+    /** What the field holds before anything is done to it. */
+    fun fixed(): List<String> = if (type != FieldType.LIST && value.isNotBlank()) listOf(value) else emptyList()
+
     companion object {
         fun with() = Field(label = "With", prefix = "w/ ")
         fun list() = Field(label = "Items", separator = " / ")
@@ -33,6 +44,8 @@ enum class Rounding(val label: String) { NEAREST("Nearest"), EARLIER("Earlier"),
 
 /** A reminder of this many minutes means there is none. */
 const val NO_REMINDER = -1
+/** Whatever the calendar the event goes into usually gives its events. */
+const val CALENDAR_REMINDER = -2
 
 data class Preset(
     val id: String = newId(),
@@ -68,6 +81,12 @@ data class AppData(
     val travelReminder: Int = 10,
     /** What was typed into fields before, newest first, by [memoryKey]. */
     val remembered: Map<String, List<String>> = emptyMap(),
+    /** Leaves out the lines of text that only explain things. */
+    val hideExplanations: Boolean = false,
+    /** What the field guesser has learned, where it differs from where it started. */
+    val weights: Map<String, Double> = emptyMap(),
+    /** Events this app added, so that they don't count as the calendar's habit. Newest last. */
+    val added: List<Long> = emptyList(),
 )
 
 fun newId(): String = UUID.randomUUID().toString().take(8)
@@ -122,6 +141,9 @@ fun AppData.toJson(): String = JSONObject()
     .put("eventReminder", eventReminder)
     .put("travelReminder", travelReminder)
     .put("remembered", JSONObject().also { o -> remembered.forEach { (k, v) -> o.put(k, JSONArray(v)) } })
+    .put("hideExplanations", hideExplanations)
+    .put("weights", JSONObject().also { o -> weights.forEach { (k, v) -> o.put(k, v) } })
+    .put("added", JSONArray(added))
     .toString()
 
 private fun Preset.json() = JSONObject()
@@ -132,6 +154,7 @@ private fun Preset.json() = JSONObject()
     .put("fields", JSONArray(fields.map {
         JSONObject().put("id", it.id).put("label", it.label).put("prefix", it.prefix)
             .put("separator", it.separator).put("suffix", it.suffix).put("slot", it.slot.name)
+            .put("type", it.type.name).put("options", JSONArray(it.options)).put("value", it.value)
     }))
 
 fun appDataFromJson(text: String): AppData {
@@ -153,6 +176,8 @@ fun appDataFromJson(text: String): AppData {
                     Field(
                         f.getString("id"), f.getString("label"), f.getString("prefix"), f.getString("separator"),
                         f.getString("suffix"), Slot.valueOf(f.getString("slot")),
+                        FieldType.entries.firstOrNull { it.name == f.optString("type") } ?: FieldType.LIST,
+                        f.optJSONArray("options")?.strings().orEmpty(), f.optString("value"),
                     )
                 },
             )
@@ -163,6 +188,9 @@ fun appDataFromJson(text: String): AppData {
         rounding = Rounding.entries.firstOrNull { it.name == o.optString("rounding") } ?: Rounding.NEAREST,
         eventReminder = o.optInt("eventReminder", NO_REMINDER),
         travelReminder = o.optInt("travelReminder", 10),
+        hideExplanations = o.optBoolean("hideExplanations"),
+        weights = o.optJSONObject("weights")?.let { w -> w.keys().asSequence().associateWith { w.getDouble(it) } } ?: emptyMap(),
+        added = o.optJSONArray("added")?.let { a -> (0 until a.length()).map { a.getLong(it) } }.orEmpty(),
         remembered = remembered?.keys()?.asSequence()?.associateWith { remembered.getJSONArray(it).strings() } ?: emptyMap(),
     )
 }

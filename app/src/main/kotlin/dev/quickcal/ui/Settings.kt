@@ -10,6 +10,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.m3e.*
@@ -18,8 +19,7 @@ import dev.quickcal.*
 private val STEPS = listOf(0, 5, 10, 15, 30)
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, back: () -> Unit) {
-    var editing by remember { mutableStateOf<Place?>(null) }
+fun SettingsScreen(vm: AppViewModel, open: (Page) -> Unit, back: () -> Unit) {
     val data = vm.data
     FormPage("Settings", back) {
         Label("Calendar")
@@ -37,63 +37,57 @@ fun SettingsScreen(vm: AppViewModel, back: () -> Unit) {
         }
 
         Label("Reminders")
-        ReminderPicker(data.eventReminder, { m -> vm.update { it.copy(eventReminder = m ?: NO_REMINDER) } }, label = "Events")
-        ReminderPicker(data.travelReminder, { m -> vm.update { it.copy(travelReminder = m ?: NO_REMINDER) } }, label = "Travel")
-        Hint("A preset can have its own, and you can change it while adding.")
+        val usual = vm.usual[vm.calendarFor(null)?.id]
+        ReminderPicker(data.eventReminder, { m -> vm.update { it.copy(eventReminder = m ?: NO_REMINDER) } }, label = "Events", usual = usual)
+        ReminderPicker(data.travelReminder, { m -> vm.update { it.copy(travelReminder = m ?: NO_REMINDER) } }, label = "Travel", usual = usual)
+        Explain("A preset can have its own, and you can change it while adding. Calendar default copies what events in that calendar usually have.")
 
         Label("Places")
         Column {
             data.places.forEachIndexed { i, place ->
                 SegItem(
                     i, data.places.size, place.name, place.address.ifBlank { "No address yet" },
-                    trailing = { Icon(Icons.Rounded.Edit, null) }, onClick = { editing = place },
+                    trailing = { Icon(Icons.Rounded.Edit, null) }, onClick = { open(Page.Place(place.id)) },
                 )
             }
         }
-        AssistChip({ editing = Place(name = "") }, label = { Text("Add a place") }, leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)) })
+        AssistChip({ open(Page.Place(null)) }, label = { Text("Add a place") }, leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)) })
 
-        Label("Google Maps")
-        Hint(
-            "Departures are read from the Google Maps website, with no account or key. A lookup sends Google the two " +
-                "addresses and the time.",
+        Label("Text")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Hide explanations", Modifier.weight(1f))
+            HapticSwitch(data.hideExplanations, { on -> vm.update { it.copy(hideExplanations = on) } })
+        }
+
+        Explain(
+            "Google Maps is read with no account or key. A trip lookup sends Google the two addresses and the time, and " +
+                "what you type into an address or location box is sent for suggestions.",
         )
     }
+}
 
-    editing?.let { place ->
-        var name by remember(place.id) { mutableStateOf(place.name) }
-        var address by remember(place.id) { mutableStateOf(place.address) }
-        val known = data.places.any { it.id == place.id }
-        val used = data.presets.any { it.from == place.id || it.to == place.id }
-        AlertDialog(
-            onDismissRequest = { editing = null },
-            title = { Text(if (known) "Place" else "New place") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Input(name, { name = it }, "Name")
-                    Input(address, { address = it }, "Address")
-                    Suggestions(knownAddresses(vm.past).filter { it != address }.take(4)) { address = it }
-                }
-            },
-            confirmButton = {
-                val clash = data.places.any { it.id != place.id && it.name.equals(name.trim(), ignoreCase = true) }
-                Button(shapes = ButtonDefaults.shapes(), enabled = name.isNotBlank() && !clash, onClick = {
-                    val saved = place.copy(name = name.trim(), address = address.trim())
-                    vm.update { d ->
-                        d.copy(places = if (known) d.places.map { if (it.id == saved.id) saved else it } else d.places + saved)
-                    }
-                    editing = null
-                }) { Text("Save") }
-            },
-            dismissButton = {
-                Row {
-                    // A place a trip still uses can't go.
-                    if (known && !used) TextButton(shapes = ButtonDefaults.shapes(), onClick = {
-                        vm.update { d -> d.copy(places = d.places.filterNot { it.id == place.id }) }
-                        editing = null
-                    }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
-                    TextButton(shapes = ButtonDefaults.shapes(), onClick = { editing = null }) { Text("Cancel") }
-                }
-            },
-        )
+/** One saved place: its name and address, and removing it. [id] is null for a new one. */
+@Composable
+fun PlaceScreen(vm: AppViewModel, id: String?, back: () -> Unit) {
+    val place = remember(id) { id?.let { vm.place(it) } ?: Place(name = "") }
+    var name by remember(place.id) { mutableStateOf(place.name) }
+    var address by remember(place.id) { mutableStateOf(place.address) }
+    val known = id != null
+    val trips = vm.tripsUsing(place)
+    val clash = vm.data.places.any { it.id != place.id && it.name.equals(name.trim(), ignoreCase = true) }
+    FormPage(if (known) "Place" else "New place", back, bottom = {
+        if (known) BigButton("Remove", { vm.deletePlace(place); back() }, tonal = true, destructive = true)
+        BigButton("Save", {
+            val saved = place.copy(name = name.trim(), address = address.trim())
+            vm.update { d ->
+                d.copy(places = if (known) d.places.map { if (it.id == saved.id) saved else it } else d.places + saved)
+            }
+            back()
+        }, enabled = name.isNotBlank() && !clash)
+    }) {
+        Input(name, { name = it }, "Name")
+        AddressField(vm, address, { address = it }, "Address")
+        Suggestions(knownAddresses(vm.past).filter { it != address }.take(4)) { address = it }
+        if (known && trips.isNotEmpty()) Hint("Removing it also removes ${trips.joinToString { it.name }}.")
     }
 }

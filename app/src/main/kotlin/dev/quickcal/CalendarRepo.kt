@@ -8,6 +8,12 @@ import android.provider.CalendarContract.Events
 import android.provider.CalendarContract.Reminders
 import java.util.TimeZone
 
+/** One notification of an event: how long before, and how. */
+data class Alert(val minutes: Int, val method: Int)
+
+/** What to write when the calendar has no history to copy: Android's marker for "the calendar's default". */
+val DEFAULT_ALERT = Alert(Reminders.MINUTES_DEFAULT, Reminders.METHOD_DEFAULT)
+
 data class Cal(val id: Long, val name: String, val account: String, val color: Int, val primary: Boolean)
 
 /** A new event, with everything the calendar needs. */
@@ -16,6 +22,7 @@ data class NewEvent(
     val text: EventText,
     val start: Long,
     val end: Long,
+    /** Minutes before, [CALENDAR_REMINDER], or null for none. */
     val reminder: Int?,
 )
 
@@ -51,14 +58,47 @@ class CalendarRepo(private val resolver: ContentResolver) {
             while (c.moveToNext() && out.size < 4000) {
                 // A repeating event has a duration instead of an end; its length is simply not counted.
                 val minutes = if (c.isNull(4)) 0 else ((c.getLong(4) - c.getLong(3)) / 60_000).toInt()
-                out += Past(c.getString(0).orEmpty(), c.getString(1).orEmpty(), c.getString(2).orEmpty(), minutes)
+                out += Past(c.getString(0).orEmpty(), c.getString(1).orEmpty(), c.getString(2).orEmpty(), minutes, c.getLong(3))
             }
         }
         return out
     }
 
-    /** Adds the event and returns its id. */
-    fun add(e: NewEvent): Long {
+    /**
+     * The notifications events in this calendar usually have: the commonest set among the latest ones, leaving out
+     * [skip] (the app's own). Android doesn't say what a calendar's default is, but its events carry it. Null when
+     * there is nothing to go by.
+     */
+    fun usualAlerts(calendarId: Long, skip: Set<Long> = emptySet(), now: Long = System.currentTimeMillis()): List<Alert>? {
+        val events = mutableListOf<Long>()
+        resolver.query(
+            Events.CONTENT_URI, arrayOf(Events._ID),
+            "${Events.CALENDAR_ID} = ? AND ${Events.DELETED} = 0 AND ${Events.ALL_DAY} = 0 AND ${Events.DTSTART} BETWEEN ? AND ?",
+            arrayOf(calendarId.toString(), (now - 365L * 86_400_000).toString(), (now + 30L * 86_400_000).toString()),
+            "${Events.DTSTART} DESC",
+        )?.use { c ->
+            while (c.moveToNext() && events.size < 200) c.getLong(0).takeIf { it !in skip }?.let(events::add)
+        }
+        if (events.isEmpty()) return null
+        val alerts = HashMap<Long, MutableList<Alert>>()
+        resolver.query(
+            Reminders.CONTENT_URI, arrayOf(Reminders.EVENT_ID, Reminders.MINUTES, Reminders.METHOD),
+            "${Reminders.EVENT_ID} IN (${events.joinToString(",")})", null, null,
+        )?.use { c ->
+            while (c.moveToNext()) alerts.getOrPut(c.getLong(0)) { mutableListOf() } += Alert(c.getInt(1), c.getInt(2))
+        }
+        return events.map { alerts[it].orEmpty().sortedWith(compareBy({ a -> a.minutes }, { a -> a.method })) }
+            .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+    }
+
+    /** Adds the event and returns its id. [skip] is passed on to [usualAlerts]. */
+    fun add(e: NewEvent, skip: Set<Long> = emptySet()): Long {
+        // Looked up before the insert, so the new event isn't part of its own calendar's habit.
+        val alerts = when (e.reminder) {
+            null -> emptyList()
+            CALENDAR_REMINDER -> usualAlerts(e.calendarId, skip) ?: listOf(DEFAULT_ALERT)
+            else -> listOf(Alert(e.reminder, Reminders.METHOD_ALERT))
+        }
         val uri = resolver.insert(Events.CONTENT_URI, ContentValues().apply {
             put(Events.CALENDAR_ID, e.calendarId)
             put(Events.TITLE, e.text.title)
@@ -69,11 +109,11 @@ class CalendarRepo(private val resolver: ContentResolver) {
             put(Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
         }) ?: error("The calendar didn't take the event.")
         val id = ContentUris.parseId(uri)
-        e.reminder?.let {
+        alerts.forEach { a ->
             resolver.insert(Reminders.CONTENT_URI, ContentValues().apply {
                 put(Reminders.EVENT_ID, id)
-                put(Reminders.MINUTES, it)
-                put(Reminders.METHOD, Reminders.METHOD_ALERT)
+                put(Reminders.MINUTES, a.minutes)
+                put(Reminders.METHOD, a.method)
             })
         }
         return id

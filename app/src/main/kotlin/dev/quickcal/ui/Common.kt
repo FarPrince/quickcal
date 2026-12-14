@@ -27,12 +27,21 @@ import androidx.compose.ui.unit.dp
 import dev.m3e.BottomActions
 import dev.m3e.Dropdown
 import dev.m3e.FieldShape
+import dev.m3e.Hint
+import dev.m3e.SegItem
 import dev.m3e.toneOf
+import dev.quickcal.Alert
+import dev.quickcal.AppViewModel
+import dev.quickcal.CALENDAR_REMINDER
 import dev.quickcal.Cal
 import dev.quickcal.Field
+import dev.quickcal.FieldType
 import dev.quickcal.NO_REMINDER
+import dev.quickcal.PlaceHit
 import dev.quickcal.Preset
 import dev.quickcal.Slot
+import dev.quickcal.write
+import kotlinx.coroutines.delay
 import java.time.LocalTime
 
 val ICONS: Map<String, ImageVector> = linkedMapOf(
@@ -151,22 +160,78 @@ fun TimeDialog(initial: LocalTime, onPick: (LocalTime) -> Unit, onDismiss: () ->
     )
 }
 
-private val REMINDERS = listOf(NO_REMINDER, 0, 5, 10, 15, 30, 60, 120, 1440)
+private val REMINDERS = listOf(NO_REMINDER, CALENDAR_REMINDER, 0, 5, 10, 15, 30, 60, 120, 1440)
 
-fun reminderLabel(minutes: Int): String = when {
-    minutes < 0 -> "None"
-    minutes == 0 -> "At the start"
-    minutes == 1440 -> "1 day before"
+private fun ahead(minutes: Int) = when (minutes) {
+    0 -> "at the start"
+    1440 -> "1 day before"
     else -> "${duration(minutes)} before"
+}
+
+/** [usual] is what the calendar's events normally have, shown beside "Calendar default" when it is known. */
+fun reminderLabel(minutes: Int, usual: List<Alert>? = null): String = when {
+    minutes == CALENDAR_REMINDER -> {
+        val known = usual?.map { it.minutes }?.filter { it >= 0 }?.distinct()?.joinToString(", ") { ahead(it) }
+        "Calendar default" + when {
+            usual == null -> ""
+            usual.isEmpty() -> " (none)"
+            known.isNullOrEmpty() -> ""
+            else -> " ($known)"
+        }
+    }
+    minutes < 0 -> "None"
+    else -> ahead(minutes).replaceFirstChar { it.uppercase() }
 }
 
 /** When to be reminded. With a [default], "leave it to Settings" (a null [value]) is one of the choices. */
 @Composable
-fun ReminderPicker(value: Int?, onPick: (Int?) -> Unit, default: Int? = null, label: String = "Reminder") {
-    val unset = default?.let { "Default (${reminderLabel(it).lowercase()})" }
+fun ReminderPicker(value: Int?, onPick: (Int?) -> Unit, default: Int? = null, label: String = "Reminder", usual: List<Alert>? = null) {
+    val unset = default?.let { "Default: ${reminderLabel(it, usual).replaceFirstChar { c -> c.lowercase() }}" }
     val choices: List<Int?> = (if (default == null) emptyList<Int?>() else listOf(null)) + REMINDERS
-    fun name(m: Int?) = if (m == null) unset.orEmpty() else reminderLabel(m)
+    fun name(m: Int?) = if (m == null) unset.orEmpty() else reminderLabel(m, usual)
     Dropdown(label, name(value), choices.map(::name), { picked -> onPick(choices.first { name(it) == picked }) })
+}
+
+/** False when Settings says to leave out the text that only explains things. */
+val LocalExplain = compositionLocalOf { true }
+
+@Composable
+fun Explain(text: String, modifier: Modifier = Modifier) {
+    if (LocalExplain.current) Hint(text, modifier)
+}
+
+/** A text box for an address, with Google Maps' suggestions dropping down under it as you type. */
+@Composable
+fun AddressField(
+    vm: AppViewModel, value: String, onChange: (String) -> Unit, label: String, onPick: (String) -> Unit = {},
+    onDone: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null,
+) {
+    // Only what was typed is looked up, not an address that was already there or one tapped from a list.
+    var typed by remember { mutableStateOf<String?>(null) }
+    var hits by remember { mutableStateOf(listOf<PlaceHit>()) }
+    LaunchedEffect(value, typed) {
+        val text = value.trim()
+        if (value != typed || text.length < 3) {
+            hits = emptyList()
+            return@LaunchedEffect
+        }
+        // Wait for a pause in the typing.
+        delay(300)
+        hits = vm.places(text).take(5)
+    }
+    Column {
+        Input(value, { typed = it; onChange(it) }, label, onDone = onDone, trailing = trailing)
+        if (hits.isNotEmpty()) Column(Modifier.padding(top = 4.dp)) {
+            hits.forEachIndexed { i, h ->
+                SegItem(i, hits.size, h.name, h.area, onClick = {
+                    typed = null
+                    hits = emptyList()
+                    onChange(h.address)
+                    onPick(h.address)
+                })
+            }
+        }
+    }
 }
 
 /** A single-line or multi-line text field with the app's outline. */
@@ -192,26 +257,55 @@ fun Suggestions(values: List<String>, onPick: (String) -> Unit) {
     }
 }
 
-/** How a field writes itself: its name, the characters around and between the values, and where it goes. */
+/** A field's kind, its choices, the characters around and between what it writes, and where that goes. */
 @Composable
 fun FieldDialog(initial: Field, onSave: (Field) -> Unit, onDismiss: () -> Unit, onDelete: (() -> Unit)? = null) {
     var f by remember { mutableStateOf(initial) }
+    var lines by remember { mutableStateOf(initial.options.joinToString("\n")) }
+    val options = lines.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Field") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Input(f.label, { f = f.copy(label = it) }, "Name")
+                Choice(FieldType.entries.map { it.label }, f.type.ordinal) { f = f.copy(type = FieldType.entries[it], value = "") }
+                when (f.type) {
+                    FieldType.CHOICE -> {
+                        Input(lines, { lines = it }, "Choices, one per line", lines = 3)
+                        Dropdown("Starts as", f.value.takeIf { it in options } ?: "Nothing", listOf("Nothing") + options, { v ->
+                            f = f.copy(value = if (v in options) v else "")
+                        })
+                    }
+                    FieldType.TEXT -> {
+                        Input(f.value, { f = f.copy(value = it) }, "Text it adds")
+                        Explain("Leave it empty to type something each time.")
+                    }
+                    FieldType.LIST -> {}
+                }
                 Input(f.prefix, { f = f.copy(prefix = it) }, "Before")
-                Input(f.separator, { f = f.copy(separator = it) }, "Between")
+                if (f.type == FieldType.LIST) Input(f.separator, { f = f.copy(separator = it) }, "Between")
                 Input(f.suffix, { f = f.copy(suffix = it) }, "After")
                 Text("Goes into", style = MaterialTheme.typography.titleSmall)
                 Choice(Slot.entries.map { it.label }, f.slot.ordinal) { f = f.copy(slot = Slot.entries[it]) }
-                Text("Looks like: ${f.prefix}Ana${f.separator}Ben${f.suffix}", style = MaterialTheme.typography.bodySmall)
+                Text("Looks like: ${f.sample(options)}", style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {
-            Button(shapes = ButtonDefaults.shapes(), enabled = f.label.isNotBlank(), onClick = { onSave(f); onDismiss() }) { Text("Save") }
+            val ready = f.label.isNotBlank() && (f.type != FieldType.CHOICE || options.isNotEmpty())
+            Button(shapes = ButtonDefaults.shapes(), enabled = ready, onClick = {
+                onSave(
+                    f.copy(
+                        options = if (f.type == FieldType.CHOICE) options else emptyList(),
+                        value = when (f.type) {
+                            FieldType.CHOICE -> f.value.takeIf { it in options }.orEmpty()
+                            FieldType.TEXT -> f.value.trim()
+                            FieldType.LIST -> ""
+                        },
+                    ),
+                )
+                onDismiss()
+            }) { Text("Save") }
         },
         dismissButton = {
             Row {
@@ -224,13 +318,20 @@ fun FieldDialog(initial: Field, onSave: (Field) -> Unit, onDismiss: () -> Unit, 
     )
 }
 
-/** "Add field", with the two common kinds ready made. */
+/** What the field would write, with made-up values where it has none. */
+fun Field.sample(choices: List<String> = options): String = when (type) {
+    FieldType.LIST -> write(listOf("Ana", "Ben"))
+    FieldType.CHOICE -> write(listOf(value.ifBlank { choices.firstOrNull() ?: "a choice" }))
+    FieldType.TEXT -> write(listOf(value.ifBlank { "your text" }))
+}
+
+/** "Add field", with the two common kinds ready made; dropdowns and text are under "Custom field". */
 @Composable
 fun AddFieldChips(onAdd: (Field) -> Unit) {
     var custom by remember { mutableStateOf(false) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         AssistChip({ onAdd(Field.with()) }, label = { Text("w/ people") }, leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)) }, shape = CircleShape)
-        AssistChip({ onAdd(Field.list()) }, label = { Text("A / B list") }, leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)) }, shape = CircleShape)
+        AssistChip({ onAdd(Field.list()) }, label = { Text("List (a / b / c)") }, leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)) }, shape = CircleShape)
         AssistChip({ custom = true }, label = { Text("Custom field") }, leadingIcon = { Icon(Icons.Rounded.Tune, null, Modifier.size(18.dp)) }, shape = CircleShape)
     }
     if (custom) FieldDialog(Field(label = ""), onAdd, { custom = false })

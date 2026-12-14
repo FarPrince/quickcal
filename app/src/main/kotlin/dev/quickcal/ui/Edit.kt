@@ -75,19 +75,19 @@ fun EditScreen(vm: AppViewModel, presetId: String?, back: () -> Unit) {
             val names = places.map { it.name }
             Dropdown("From", vm.place(p.from)?.name.orEmpty(), names, { n -> p = p.copy(from = places.first { it.name == n }.id) })
             Dropdown("To", vm.place(p.to)?.name.orEmpty(), names, { n -> p = p.copy(to = places.first { it.name == n }.id) })
-            Hint("Add places and their addresses in Settings.")
+            Explain("Add places and their addresses in Settings.")
             Input(p.line, { p = p.copy(line = it) }, "Preferred line or bus (optional)")
         } else {
             Label("Length")
             DurationPicker(p.minutes) { p = p.copy(minutes = it) }
-            Input(p.location, { p = p.copy(location = it) }, "Location (optional)")
+            AddressField(vm, p.location, { p = p.copy(location = it) }, "Location (optional)")
             Input(p.description, { p = p.copy(description = it) }, "Description (optional)", lines = 2)
 
             Label("Fields to fill in")
             if (p.fields.isNotEmpty()) Column {
                 p.fields.forEachIndexed { i, f ->
                     SegItem(
-                        i, p.fields.size, f.label, "${f.write(listOf("Ana", "Ben"))} → ${f.slot.label.lowercase()}",
+                        i, p.fields.size, f.label, "${f.sample()} → ${f.slot.label.lowercase()}",
                         trailing = { Icon(Icons.Rounded.Edit, null) }, onClick = { editing = f },
                     )
                 }
@@ -121,7 +121,7 @@ fun EditScreen(vm: AppViewModel, presetId: String?, back: () -> Unit) {
         Dropdown("Calendar", p.calendarId?.let { labels[it] } ?: "Default", listOf("Default") + labels.values, { picked ->
             p = p.copy(calendarId = labels.entries.firstOrNull { it.value == picked }?.key)
         })
-        ReminderPicker(p.reminder, { p = p.copy(reminder = it) }, default = if (p.kind == Kind.TRAVEL) vm.data.travelReminder else vm.data.eventReminder)
+        ReminderPicker(p.reminder, { p = p.copy(reminder = it) }, default = if (p.kind == Kind.TRAVEL) vm.data.travelReminder else vm.data.eventReminder, usual = vm.usual[vm.calendarFor(p)?.id])
     }
 
     editing?.let { f ->

@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -32,6 +33,8 @@ import dev.m3e.PageStack
 import dev.quickcal.ui.AddScreen
 import dev.quickcal.ui.EditScreen
 import dev.quickcal.ui.HomeScreen
+import dev.quickcal.ui.LocalExplain
+import dev.quickcal.ui.PlaceScreen
 import dev.quickcal.ui.SettingsScreen
 import dev.quickcal.ui.TravelScreen
 import kotlinx.coroutines.launch
@@ -43,6 +46,8 @@ sealed interface Page {
     /** [preset] is null for a new one. */
     data class Edit(val preset: String?) : Page
     data object Settings : Page
+    /** [id] is null for a new one. */
+    data class Place(val id: String?) : Page
 }
 
 class MainActivity : ComponentActivity() {
@@ -82,16 +87,17 @@ fun App(vm: AppViewModel = viewModel()) {
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    CompositionLocalProvider(LocalExplain provides !vm.data.hideExplanations) { Box(Modifier.fillMaxSize()) {
         PageStack(stack, pop = back, Modifier.fillMaxSize()) { page ->
             when (page) {
                 Page.Home -> HomeScreen(vm, open, askPermission = { ask.launch(PERMISSIONS) })
                 is Page.Add -> AddScreen(vm, page.preset, open, back)
                 is Page.Travel -> TravelScreen(vm, page.preset, open, back)
                 is Page.Edit -> EditScreen(vm, page.preset, back)
-                Page.Settings -> SettingsScreen(vm, back)
+                Page.Settings -> SettingsScreen(vm, open, back)
+                is Page.Place -> PlaceScreen(vm, page.id, back)
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 80.dp))
-    }
+    } }
 }
