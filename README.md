@@ -39,3 +39,7 @@ Screen tests write screenshots to `app/build/screens/`.
 | `Guesser.kt` | The on-phone model that orders suggestions |
 | `CalendarRepo.usualAlerts` | The "Calendar default" reminder guess |
 | `m3e/` | Vendored from [material-3-expressive-qt](https://github.com/FarPrince/material-3-expressive-qt) |
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).
