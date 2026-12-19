@@ -5,7 +5,11 @@
   Android app in Material 3 Expressive. Package <code>dev.quickcal</code>.
 </p>
 
-<!-- TODO screenshots: docs/images/home.png and docs/images/new-event.png (the screen tests write screenshots to app/build/screens/) -->
+<p align="center">
+  <img src="docs/images/home.png" width="250" alt="Quickcal's home screen: a grid of preset events such as Breakfast, Lunch, Dinner and Gym, each with a plus button">
+  <img src="docs/images/new-event.png" width="250" alt="Adding a Dinner event: start now or pick a time, a length, who it is with, and an Add button">
+  <img src="docs/images/edit-preset.png" width="250" alt="Editing the Dinner preset: its name, length, location, description and the fields it fills in">
+</p>
 
 ## Features
 
