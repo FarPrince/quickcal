@@ -22,6 +22,10 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.core.app.ApplicationProvider
 import dev.m3e.M3ETheme
@@ -460,5 +464,31 @@ class ScreensTest {
         ui.onNodeWithText("Dinner").performTouchInput { longClick() }
         shot("edit")
         ui.onNodeWithText("Save").performClick()
+    }
+
+    /** The README pictures: every one is the same fixed-size phone frame, with invented place names. */
+    @Test fun readmeShots() {
+        vm.update { d ->
+            d.copy(
+                places = d.places.map { if (it.id == "uni") it.copy(name = "Campus", address = "Sample Campus") else it },
+                presets = d.presets.map { it.copy(name = it.name.replace("Bocconi", "Campus")) },
+            )
+        }
+        ui.setContent {
+            M3ETheme(dynamic = false) {
+                androidx.compose.material3.Surface(Modifier.size(411.dp, 891.dp).testTag("frame")) { App(vm) }
+            }
+        }
+        ui.waitUntil(5000) { vm.calendars.isNotEmpty() }
+        fun frame(name: String) {
+            ui.waitForIdle()
+            save(name, ui.onNodeWithTag("frame").captureToImage().asAndroidBitmap())
+        }
+        frame("readme-home")
+        ui.onNodeWithText("Dinner").performClick()
+        frame("readme-new-event")
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithText("Dinner").performTouchInput { longClick() }
+        frame("readme-edit-preset")
     }
 }
